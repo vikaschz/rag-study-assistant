@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, String, UniqueConstraint, func
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import Uuid
 
@@ -32,7 +32,11 @@ class Document(Base):
     file_type: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
     file_size: Mapped[int] = mapped_column(nullable=False)
     processing_status: Mapped[str] = mapped_column(String(30), nullable=False, default="uploaded", server_default="uploaded")
+    processing_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     project: Mapped["Project"] = relationship(back_populates="documents", foreign_keys=[project_id])
     user: Mapped["User"] = relationship(back_populates="documents", foreign_keys=[user_id])
+    pages: Mapped[list["DocumentPage"]] = relationship(
+        back_populates="document", cascade="all, delete-orphan", passive_deletes=True
+    )

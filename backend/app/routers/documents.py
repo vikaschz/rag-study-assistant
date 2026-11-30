@@ -4,14 +4,16 @@ import uuid
 from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.config import get_settings
 from app.database import get_db
 from app.deps import get_current_user
-from app.models import Document, User
+from app.models import Document, DocumentPage, User
 from app.routers.projects import get_owned_project
-from app.schemas.document import DocumentRead
+from app.schemas.document import DocumentPageRead, DocumentPagesRead, DocumentRead
 from app.services import document_storage
+from app.services.document_extractor import ExtractionError, extract_document
 from app.services.document_storage import DocumentFileError
 
 router = APIRouter(tags=["documents"])
@@ -49,7 +51,7 @@ async def upload_document(
         file_path=relative_path,
         file_type=stored.rsplit(".", 1)[-1],
         file_size=file_size,
-        processing_status="uploaded",
+        processing_status="processing",
     )
     db.add(document)
     try:
@@ -62,6 +64,49 @@ async def upload_document(
             logger.exception("Failed to clean up document after database insertion failure")
         raise HTTPException(status_code=500, detail="Could not save document metadata") from None
     db.refresh(document)
+    document_id = document.id
+    db.commit()
+
+    try:
+        extracted_pages = await run_in_threadpool(
+            extract_document,
+            document_storage.resolve_stored_path(relative_path),
+            document.file_type,
+        )
+    except ExtractionError as error:
+        return _mark_document_failed(db, document_id, str(error))
+    except Exception:
+        logger.exception("Unexpected error during document text extraction")
+        return _mark_document_failed(db, document_id, "An unexpected error occurred during text extraction.")
+
+    try:
+        db.add_all(
+            DocumentPage(document_id=document_id, page_number=page.page_number, content=page.content)
+            for page in extracted_pages
+        )
+        document.processing_status = "completed"
+        document.processing_error = None
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("Failed to persist extracted document pages")
+        return _mark_document_failed(db, document_id, "Extracted text could not be saved to the database.")
+    return document
+
+
+def _mark_document_failed(db: Session, document_id: uuid.UUID, message: str) -> Document:
+    db.rollback()
+    document = db.get(Document, document_id)
+    if document is None:
+        raise HTTPException(status_code=500, detail="Could not update document processing status")
+    document.processing_status = "failed"
+    document.processing_error = message[:2000]
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("Failed to record document extraction error")
+        raise HTTPException(status_code=500, detail="Could not record document processing status") from None
     return document
 
 
@@ -91,6 +136,31 @@ def read_document(
     if document is None:
         raise HTTPException(status_code=404, detail="Document not found")
     return document
+
+
+@router.get("/api/documents/{document_id}/pages/", response_model=DocumentPagesRead)
+def list_document_pages(
+    document_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> DocumentPagesRead:
+    document = db.scalar(select(Document).where(Document.id == document_id, Document.user_id == current_user.id))
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    pages = list(
+        db.scalars(
+            select(DocumentPage)
+            .where(DocumentPage.document_id == document.id)
+            .order_by(DocumentPage.page_number)
+        )
+    )
+    return DocumentPagesRead(
+        document_id=document.id,
+        processing_status=document.processing_status,
+        processing_error=document.processing_error,
+        total_pages=len(pages),
+        pages=[DocumentPageRead(page_number=page.page_number, content=page.content) for page in pages],
+    )
 
 
 @router.delete("/api/documents/{document_id}", status_code=status.HTTP_204_NO_CONTENT)

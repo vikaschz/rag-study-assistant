@@ -31,6 +31,10 @@ def _resolve_path(relative_path: str) -> Path:
     return candidate
 
 
+def resolve_stored_path(relative_path: str) -> Path:
+    return _resolve_path(relative_path)
+
+
 def _validate_structure(path: Path, file_type: str, prefix: bytes) -> None:
     if file_type == "pdf" and not prefix.startswith(b"%PDF-"):
         raise DocumentFileError("The file does not have a valid PDF signature.")

@@ -13,6 +13,20 @@ class DocumentRead(BaseModel):
     file_type: str
     file_size: int
     processing_status: str
+    processing_error: str | None
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class DocumentPageRead(BaseModel):
+    page_number: int
+    content: str
+
+
+class DocumentPagesRead(BaseModel):
+    document_id: uuid.UUID
+    processing_status: str
+    processing_error: str | None
+    total_pages: int
+    pages: list[DocumentPageRead]
