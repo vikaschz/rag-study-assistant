@@ -1,9 +1,12 @@
 import io
 import uuid
-import zipfile
 from types import SimpleNamespace
 
+import pymupdf as fitz
 import pytest
+from docx import Document as DocxDocument
+from pptx import Presentation
+from pptx.util import Inches
 from sqlalchemy.orm import Session
 
 from app.routers import documents as document_routes
@@ -17,12 +20,28 @@ def storage_root(tmp_path, monkeypatch):
     return root
 
 
+def make_pdf_file(text: str = "Fixture PDF text") -> bytes:
+    stream = io.BytesIO()
+    document = fitz.open()
+    page = document.new_page()
+    page.insert_text((72, 72), text)
+    stream.write(document.tobytes())
+    document.close()
+    return stream.getvalue()
+
+
 def make_office_file(kind: str) -> bytes:
     stream = io.BytesIO()
-    main_entry = "word/document.xml" if kind == "docx" else "ppt/presentation.xml"
-    with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr("[Content_Types].xml", "<Types/>")
-        archive.writestr(main_entry, "<document/>")
+    if kind == "docx":
+        document = DocxDocument()
+        document.add_paragraph("Fixture DOCX text")
+        document.save(stream)
+    else:
+        presentation = Presentation()
+        slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+        box = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(4), Inches(1))
+        box.text = "Fixture PPTX text"
+        presentation.save(stream)
     return stream.getvalue()
 
 
@@ -43,11 +62,12 @@ def upload(client, project_id, headers, filename, content):
 @pytest.mark.parametrize(
     ("filename", "content"),
     [
-        ("notes.pdf", b"%PDF-1.7\nfixture"),
+        ("notes.pdf", make_pdf_file()),
         ("notes.docx", make_office_file("docx")),
         ("slides.pptx", make_office_file("pptx")),
         ("notes.txt", "Study notes\n".encode()),
     ],
+    ids=["pdf", "docx", "pptx", "txt"],
 )
 def test_upload_supported_documents(client, auth_headers, storage_root, filename, content):
     project = make_project(client, auth_headers)
@@ -58,7 +78,8 @@ def test_upload_supported_documents(client, auth_headers, storage_root, filename
     assert document["original_filename"] == filename
     assert document["file_type"] == filename.rsplit(".", 1)[-1]
     assert document["file_size"] == len(content)
-    assert document["processing_status"] == "uploaded"
+    assert document["processing_status"] == "completed"
+    assert document["processing_error"] is None
     assert "file_path" not in document
     stored_paths = list((storage_root / "documents" / document["user_id"] / project["id"]).glob("*"))
     assert len(stored_paths) == 1

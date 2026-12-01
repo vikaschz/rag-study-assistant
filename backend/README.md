@@ -1,6 +1,6 @@
 # Study Assistant Backend
 
-FastAPI backend foundation for accounts and private study projects. It uses synchronous SQLAlchemy 2, PostgreSQL, Alembic migrations, Argon2 password hashes, and JWT bearer access tokens. Document upload and RAG features are not included.
+FastAPI backend for accounts, private study projects, document management, and page-preserving text extraction. It uses SQLAlchemy 2, PostgreSQL, Alembic, Argon2, and JWT bearer access tokens.
 
 ## Requirements and setup
 
@@ -58,7 +58,17 @@ The interactive API documentation is at `http://127.0.0.1:8000/docs`; health che
 - `GET /api/projects/{project_id}` — read an owned project; other users' projects return 404.
 - `DELETE /api/projects/{project_id}` — delete an owned project; other users' projects return 404.
 
-Project routes and `/api/auth/me` require `Authorization: Bearer <access_token>`. Registration returns 409 for duplicate username or email; login returns 401 for invalid credentials.
+- Upload or list project documents at /api/projects/{project_id}/documents/.
+- Read or delete a document at /api/documents/{document_id}.
+- Read extracted pages at GET /api/documents/{document_id}/pages/.
+
+Project and document routes and `/api/auth/me` require `Authorization: Bearer <access_token>`. Registration returns 409 for duplicate username or email; login returns 401 for invalid credentials.
+
+## Document text extraction
+
+Uploads support PDF, DOCX, PPTX, and TXT. PDF pages and PPTX slides preserve their 1-based numbering. DOCX and TXT use one logical page. Uploads retain their original files and report extraction failures through their processing status.
+
+Apply the document page schema with the database migration command above.
 
 ## Tests
 
