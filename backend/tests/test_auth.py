@@ -46,7 +46,7 @@ def test_duplicate_username_is_rejected_case_insensitively(client):
 
 def test_login_and_current_user(client, registered_user):
     login = client.post(
-        "/api/auth/login", data={"username": registered_user["email"], "password": "Correct-Horse-123"}
+        "/api/auth/login", json={"email": registered_user["email"], "password": "Correct-Horse-123"}
     )
     assert login.status_code == 200
     assert login.json()["token_type"] == "bearer"
@@ -57,7 +57,7 @@ def test_login_and_current_user(client, registered_user):
 
 def test_incorrect_password_is_rejected(client, registered_user):
     response = client.post(
-        "/api/auth/login", data={"username": registered_user["email"], "password": "wrong-password"}
+        "/api/auth/login", json={"email": registered_user["email"], "password": "wrong-password"}
     )
     assert response.status_code == 401
 

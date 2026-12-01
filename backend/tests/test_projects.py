@@ -26,7 +26,7 @@ def test_users_cannot_access_each_others_projects(client, auth_headers):
         "/api/auth/register",
         json={"username": "another_user", "email": "another@example.com", "password": "password123"},
     )
-    login = client.post("/api/auth/login", data={"username": other.json()["email"], "password": "password123"})
+    login = client.post("/api/auth/login", json={"email": other.json()["email"], "password": "password123"})
     other_headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
 
     assert client.get(f"/api/projects/{project['id']}", headers=other_headers).status_code == 404

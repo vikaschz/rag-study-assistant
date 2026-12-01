@@ -67,7 +67,7 @@ def registered_user(client):
 def auth_headers(client, registered_user):
     response = client.post(
         "/api/auth/login",
-        data={"username": registered_user["email"], "password": "Correct-Horse-123"},
+        json={"email": registered_user["email"], "password": "Correct-Horse-123"},
     )
     assert response.status_code == 200
     return {"Authorization": f"Bearer {response.json()['access_token']}"}

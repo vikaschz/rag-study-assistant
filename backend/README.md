@@ -51,7 +51,7 @@ The interactive API documentation is at `http://127.0.0.1:8000/docs`; health che
 ## Endpoints
 
 - `POST /api/auth/register` — JSON `{ "username", "email", "password" }`; returns public user fields.
-- `POST /api/auth/login` — OAuth2 form fields `username` (the account email) and `password`; returns a bearer token.
+- `POST /api/auth/login` — JSON `{ "email", "password" }`; returns a bearer token.
 - `GET /api/auth/me` — current authenticated user.
 - `POST /api/projects/` — create a project `{ "name", "description"? }`.
 - `GET /api/projects/` — list the current user's projects.

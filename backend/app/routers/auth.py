@@ -1,5 +1,4 @@
 from fastapi import APIRouter, Depends, HTTPException, status
-from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -7,7 +6,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.deps import get_current_user
 from app.models import User
-from app.schemas.auth import Token, UserCreate, UserRead
+from app.schemas.auth import LoginRequest, Token, UserCreate, UserRead
 from app.services.security import create_access_token, hash_password, verify_password
 
 router = APIRouter(prefix="/api/auth", tags=["authentication"])
@@ -37,9 +36,9 @@ def register(payload: UserCreate, db: Session = Depends(get_db)) -> User:
 
 
 @router.post("/login", response_model=Token)
-def login(form: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)) -> Token:
-    user = db.scalar(select(User).where(User.email == form.username.lower()))
-    if user is None or not verify_password(form.password, user.hashed_password):
+def login(payload: LoginRequest, db: Session = Depends(get_db)) -> Token:
+    user = db.scalar(select(User).where(User.email == str(payload.email).lower()))
+    if user is None or not verify_password(payload.password, user.hashed_password):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect email or password",

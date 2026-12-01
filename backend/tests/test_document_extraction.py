@@ -236,7 +236,7 @@ def test_pages_endpoint_requires_auth_and_hides_other_users_documents(client, au
         json={"username": "page_reader", "email": "page_reader@example.com", "password": "password123"},
     ).json()
     token = client.post(
-        "/api/auth/login", data={"username": other_user["email"], "password": "password123"}
+        "/api/auth/login", json={"email": other_user["email"], "password": "password123"}
     ).json()["access_token"]
     assert client.get(pages_url, headers={"Authorization": f"Bearer {token}"}).status_code == 404
 

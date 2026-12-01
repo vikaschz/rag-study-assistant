@@ -125,7 +125,7 @@ def test_upload_to_another_users_project_is_hidden(client, auth_headers):
         json={"username": "document_other", "email": "document_other@example.com", "password": "password123"},
     )
     token = client.post(
-        "/api/auth/login", data={"username": second.json()["email"], "password": "password123"}
+        "/api/auth/login", json={"email": second.json()["email"], "password": "password123"}
     ).json()["access_token"]
 
     response = upload(client, project["id"], {"Authorization": f"Bearer {token}"}, "notes.txt", b"text")
@@ -148,7 +148,7 @@ def test_list_and_get_documents_are_owner_scoped(client, auth_headers, storage_r
         json={"username": "document_reader", "email": "document_reader@example.com", "password": "password123"},
     )
     token = client.post(
-        "/api/auth/login", data={"username": second.json()["email"], "password": "password123"}
+        "/api/auth/login", json={"email": second.json()["email"], "password": "password123"}
     ).json()["access_token"]
     other_headers = {"Authorization": f"Bearer {token}"}
     assert client.get(f"/api/documents/{created['id']}", headers=other_headers).status_code == 404

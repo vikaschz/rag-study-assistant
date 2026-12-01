@@ -2,10 +2,7 @@ import api from '../api/axios.js'
 
 export const authService = {
   async login(email, password) {
-    const body = new URLSearchParams({ username: email, password })
-    const { data } = await api.post('/api/auth/login', body, {
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    })
+    const { data } = await api.post('/api/auth/login', { email, password })
     return data
   },
   async register(payload) {
