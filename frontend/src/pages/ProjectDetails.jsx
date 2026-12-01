@@ -7,6 +7,7 @@ import ConfirmationDialog from '../components/common/ConfirmationDialog.jsx'
 import { ErrorMessage, Toast } from '../components/common/Feedback.jsx'
 import DocumentList from '../components/documents/DocumentList.jsx'
 import DocumentUpload from '../components/documents/DocumentUpload.jsx'
+import ProjectSearch from '../components/documents/ProjectSearch.jsx'
 import LoadingSpinner from '../components/common/LoadingSpinner.jsx'
 import AppLayout from '../components/layout/AppLayout.jsx'
 import { documentService } from '../services/documentService.js'
@@ -23,6 +24,7 @@ export default function ProjectDetails() {
   const [uploadOpen, setUploadOpen] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState(null)
   const [deletingId, setDeletingId] = useState(null)
+  const [searchRevision, setSearchRevision] = useState(0)
   const [toast, setToast] = useState('')
 
   useEffect(() => {
@@ -73,6 +75,7 @@ export default function ProjectDetails() {
     try {
       await documentService.deleteDocument(target.id)
       setDocuments((current) => current.filter((item) => item.id !== target.id))
+      setSearchRevision((current) => current + 1)
       setDeleteTarget(null)
       showToast('Document deleted.')
     } catch (requestError) {
@@ -108,6 +111,7 @@ export default function ProjectDetails() {
               />
             ) : <DocumentList documents={documents} onDelete={setDeleteTarget} deletingId={deletingId} />}
           </section>
+          <ProjectSearch key={`${projectId}-${searchRevision}`} projectId={projectId} />
           <ConfirmationDialog
             open={Boolean(deleteTarget)}
             title="Delete this document?"

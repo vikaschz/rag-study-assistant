@@ -17,6 +17,7 @@ class Document(Base):
         ),
         UniqueConstraint("stored_filename", name="uq_documents_stored_filename"),
         UniqueConstraint("file_path", name="uq_documents_file_path"),
+        UniqueConstraint("id", "project_id", name="uq_documents_id_project_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -38,5 +39,8 @@ class Document(Base):
     project: Mapped["Project"] = relationship(back_populates="documents", foreign_keys=[project_id])
     user: Mapped["User"] = relationship(back_populates="documents", foreign_keys=[user_id])
     pages: Mapped[list["DocumentPage"]] = relationship(
+        back_populates="document", cascade="all, delete-orphan", passive_deletes=True
+    )
+    chunks: Mapped[list["DocumentChunk"]] = relationship(
         back_populates="document", cascade="all, delete-orphan", passive_deletes=True
     )

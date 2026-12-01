@@ -10,6 +10,7 @@ export const documentService = {
       {
         headers: { 'Content-Type': 'multipart/form-data' },
         onUploadProgress,
+        timeout: 300_000,
       },
     )
     return data

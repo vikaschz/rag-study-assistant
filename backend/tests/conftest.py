@@ -1,4 +1,5 @@
 import os
+import re
 import uuid
 
 os.environ["DATABASE_URL"] = "sqlite+pysqlite://"
@@ -6,14 +7,46 @@ os.environ["JWT_SECRET_KEY"] = "test-only-secret-key-that-is-not-used-outside-te
 os.environ["JWT_ALGORITHM"] = "HS256"
 os.environ["ACCESS_TOKEN_EXPIRE_MINUTES"] = "30"
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.config import get_settings
 from app.database import Base, get_db
 from app.main import app
+from app.services import document_storage
+from app.services.embedding_service import embedding_service
+
+
+class TestTokenizer:
+    __test__ = False
+    is_fast = True
+
+    def num_special_tokens_to_add(self, pair=False):
+        return 2
+
+    def __call__(self, text, **kwargs):
+        tokens = list(re.finditer(r"\w+|[^\w\s]", text))
+        return {"input_ids": list(range(len(tokens))), "offset_mapping": [token.span() for token in tokens]}
+
+
+class FakeEmbeddingModel:
+    tokenizer = TestTokenizer()
+    max_seq_length = 256
+
+    def get_sentence_embedding_dimension(self):
+        return 3
+
+    def encode(self, texts, **kwargs):
+        def vector(text):
+            text = text.casefold()
+            return [2, 0, 0] if "chlorophyll" in text else [0, 2, 0] if "tectonics" in text else [0, 0, 2]
+
+        return np.asarray([vector(text) for text in texts])
+
 
 test_engine = create_engine(
     "sqlite+pysqlite://",
@@ -45,6 +78,15 @@ def isolated_database():
     yield
     app.dependency_overrides.clear()
     Base.metadata.drop_all(bind=test_engine)
+
+
+@pytest.fixture(autouse=True)
+def isolated_document_services(tmp_path, monkeypatch):
+    settings = get_settings()
+    monkeypatch.setattr(settings, "vector_storage_path", tmp_path / "vectors")
+    monkeypatch.setattr(document_storage, "get_storage_root", lambda: tmp_path / "uploads")
+    monkeypatch.setattr(embedding_service, "_model", FakeEmbeddingModel())
+    monkeypatch.setattr(embedding_service, "_model_name", settings.embedding_model)
 
 
 @pytest.fixture

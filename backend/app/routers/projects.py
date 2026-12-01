@@ -2,6 +2,7 @@ import uuid
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
+from filelock import Timeout
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -10,6 +11,7 @@ from app.deps import get_current_user
 from app.models import Project, User
 from app.schemas.project import ProjectCreate, ProjectRead
 from app.services import document_storage
+from app.services.vector_store import VectorStore, get_vector_store
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 logger = logging.getLogger(__name__)
@@ -49,7 +51,19 @@ def read_project(
 def delete_project(
     project_id: uuid.UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)
 ) -> Response:
-    project = get_owned_project(project_id, db, current_user.id)
+    user_id = current_user.id
+    get_owned_project(project_id, db, user_id)
+    db.rollback()
+    store = get_vector_store()
+    try:
+        with store.lock(project_id):
+            return _delete_locked_project(project_id, db, user_id, store)
+    except (OSError, Timeout):
+        raise HTTPException(status_code=503, detail="Project storage is unavailable") from None
+
+
+def _delete_locked_project(project_id: uuid.UUID, db: Session, user_id: uuid.UUID, store: VectorStore) -> Response:
+    project = get_owned_project(project_id, db, user_id)
     staged_files: list[tuple[str, str]] = []
     try:
         for document in project.documents:
@@ -77,6 +91,10 @@ def delete_project(
                 logger.exception("Failed to restore project document after database deletion failure")
         raise HTTPException(status_code=500, detail="Could not delete project") from None
 
+    try:
+        store.discard(project_id)
+    except OSError:
+        logger.exception("Failed to remove index after project deletion")
     for staged, _ in staged_files:
         try:
             document_storage.discard_staged_file(staged)

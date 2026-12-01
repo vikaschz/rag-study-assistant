@@ -104,7 +104,7 @@ export default function DocumentUpload({ projectId, onUploaded, onCancel }) {
           </div>
           {uploading && (
             <div className="mt-3" aria-live="polite">
-              <div className="mb-1.5 flex justify-between text-xs text-slate-500"><span>Uploading…</span><span>{progress}%</span></div>
+              <div className="mb-1.5 flex justify-between text-xs text-slate-500"><span>{progress === 100 ? 'Processing document…' : 'Uploading…'}</span><span>{progress}%</span></div>
               <div className="h-1.5 overflow-hidden rounded-full bg-slate-100" role="progressbar" aria-label="Upload progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow={progress}>
                 <div className="h-full rounded-full bg-brand-600 transition-[width]" style={{ width: `${progress}%` }} />
               </div>
