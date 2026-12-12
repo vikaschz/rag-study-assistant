@@ -24,14 +24,23 @@ def search_project(
     project_id: UUID, payload: SearchRequest, db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> SearchResponse:
-    user_id = current_user.id
+    results = retrieve_project_results(project_id, payload, db, current_user.id)
+    return SearchResponse(query=payload.query, results=results)
+
+
+def retrieve_project_results(
+    project_id: UUID, payload: SearchRequest, db: Session, user_id: UUID, *, document_id: UUID | None = None,
+) -> list[SearchResult]:
     get_owned_project(project_id, db, user_id)
     db.rollback()
     store = get_vector_store()
     try:
-        with store.lock(project_id):
+        lock = store.lock(project_id)
+        if document_id is not None:
+            lock.timeout = 8
+        with lock:
             project = get_owned_project(project_id, db, user_id)
-            results = _search_locked_project(db, project, store, payload)
+            return _search_locked_project(db, project, store, payload, document_id=document_id)
     except HTTPException:
         raise
     except Timeout:
@@ -39,30 +48,41 @@ def search_project(
     except Exception:
         logger.exception("Semantic search failed for project %s", project_id)
         raise HTTPException(status_code=503, detail="Semantic search is temporarily unavailable") from None
-    return SearchResponse(query=payload.query, results=results)
+    finally:
+        db.rollback()
 
 
 def _search_locked_project(db: Session, project: Project, store: VectorStore,
-                           payload: SearchRequest) -> list[SearchResult]:
+                           payload: SearchRequest, *, document_id: UUID | None = None) -> list[SearchResult]:
     project_id = project.id
     if project.vector_revision is None and not db.scalar(
         select(DocumentChunk.id).where(DocumentChunk.project_id == project_id).limit(1)
     ):
         return []
+    allowed_ids = None
+    if document_id is not None:
+        allowed_ids = list(db.scalars(select(DocumentChunk.faiss_id).where(
+            DocumentChunk.project_id == project_id, DocumentChunk.document_id == document_id,
+        )))
+        if not allowed_ids:
+            return []
     tokens = embedding_service.tokenize(payload.query, add_special_tokens=False, truncation=False)["input_ids"]
     if not tokens or len(tokens) > embedding_service.token_limit:
         raise HTTPException(status_code=422, detail="Enter a query that fits within the embedding model's token limit")
     index = store.load(project_id, project.vector_revision, embedding_service.dimension)
     if index is None:
         index = rebuild_index(db, project, store)
-    hits = store.search(index, embedding_service.embed([payload.query]), payload.top_k)
+    hits = store.search(index, embedding_service.embed([payload.query]), payload.top_k, allowed_ids=allowed_ids)
     if not hits:
         return []
-    rows = db.execute(
+    chunks_query = (
         select(DocumentChunk, Document.original_filename)
         .join(DocumentChunk.document)
         .where(DocumentChunk.project_id == project_id, DocumentChunk.faiss_id.in_([key for key, _ in hits]))
     )
+    if document_id is not None:
+        chunks_query = chunks_query.where(DocumentChunk.document_id == document_id)
+    rows = db.execute(chunks_query)
     chunks = {chunk.faiss_id: (chunk, filename) for chunk, filename in rows}
     results = []
     for key, score in hits:

@@ -1,6 +1,25 @@
 import api from '../api/axios.js'
 
 export const projectService = {
+  async askQuestion(projectId, payload, signal) {
+    const { data } = await api.post(
+      `/api/projects/${encodeURIComponent(projectId)}/chat`,
+      payload,
+      { signal, timeout: 330_000 },
+    )
+    return data
+  },
+  async listConversations(projectId, signal) {
+    const { data } = await api.get(`/api/projects/${encodeURIComponent(projectId)}/conversations`, { signal })
+    return data
+  },
+  async getConversationMessages(conversationId, signal) {
+    const { data } = await api.get(`/api/conversations/${encodeURIComponent(conversationId)}/messages`, { signal })
+    return data
+  },
+  async deleteConversation(conversationId, signal) {
+    await api.delete(`/api/conversations/${encodeURIComponent(conversationId)}`, { signal })
+  },
   async search(projectId, query, signal) {
     const { data } = await api.post(
       `/api/projects/${encodeURIComponent(projectId)}/search`,
@@ -9,8 +28,8 @@ export const projectService = {
     )
     return data
   },
-  async list() {
-    const { data } = await api.get('/api/projects/')
+  async list(signal) {
+    const { data } = await api.get('/api/projects/', { signal })
     return data
   },
   async get(projectId) {

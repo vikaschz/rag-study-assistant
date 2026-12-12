@@ -1,9 +1,11 @@
+import asyncio
 import logging
 import uuid
 
-from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile, status
 from filelock import Timeout
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
@@ -13,14 +15,18 @@ from app.deps import get_current_user
 from app.models import Document, DocumentChunk, DocumentPage, Project, User
 from app.routers.projects import get_owned_project
 from app.schemas.document import DocumentPageRead, DocumentPagesRead, DocumentRead
+from app.schemas.summary import SummaryRequest, SummaryResponse
 from app.services import document_storage
 from app.services.document_index import IndexingError, commit_index, index_document
 from app.services.document_extractor import ExtractionError, extract_document
 from app.services.document_storage import DocumentFileError
+from app.services.document_summary import MAX_DOCUMENT_CHARS, SUMMARY_TIMEOUT, summarize_document, summary_too_large
+from app.services.llm_provider import GroqProvider, LLMProviderError
 from app.services.vector_store import VectorStore, get_vector_store
 
 router = APIRouter(tags=["documents"])
 logger = logging.getLogger(__name__)
+summary_slot = asyncio.Lock()
 
 
 @router.post(
@@ -168,10 +174,7 @@ def read_document(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> Document:
-    document = db.scalar(select(Document).where(Document.id == document_id, Document.user_id == current_user.id))
-    if document is None:
-        raise HTTPException(status_code=404, detail="Document not found")
-    return document
+    return _require_owned_document(db, document_id, current_user.id)
 
 
 @router.get("/api/documents/{document_id}/pages/", response_model=DocumentPagesRead)
@@ -180,9 +183,7 @@ def list_document_pages(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> DocumentPagesRead:
-    document = db.scalar(select(Document).where(Document.id == document_id, Document.user_id == current_user.id))
-    if document is None:
-        raise HTTPException(status_code=404, detail="Document not found")
+    document = _require_owned_document(db, document_id, current_user.id)
     pages = list(
         db.scalars(
             select(DocumentPage)
@@ -197,6 +198,97 @@ def list_document_pages(
         total_pages=len(pages),
         pages=[DocumentPageRead(page_number=page.page_number, content=page.content) for page in pages],
     )
+
+
+def _require_owned_document(db: Session, document_id: uuid.UUID, user_id: uuid.UUID) -> Document:
+    document = db.scalar(select(Document).where(Document.id == document_id, Document.user_id == user_id))
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    return document
+
+
+def _require_study_document(db: Session, document_id: uuid.UUID, user_id: uuid.UUID, purpose: str) -> Document:
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(select(func.set_config("statement_timeout", "3000", True)))
+    document = _require_owned_document(db, document_id, user_id)
+    get_owned_project(document.project_id, db, user_id)
+    if document.processing_status in {"uploaded", "processing"}:
+        raise LLMProviderError(409, f"Wait for document processing to finish before generating a {purpose}.")
+    if document.file_type not in document_storage.ALLOWED_TYPES.values():
+        detail = ("This document format is not supported for summarization." if purpose == "summary"
+                  else f"This document format cannot be used to generate a {purpose}.")
+        raise LLMProviderError(422, detail)
+    return document
+
+
+def _load_summary_source(
+    db: Session, document_id: uuid.UUID, user_id: uuid.UUID,
+) -> tuple[str, list[tuple[int, str]]]:
+    try:
+        document = _require_study_document(db, document_id, user_id, "summary")
+        total_chars = db.scalar(
+            select(func.sum(func.length(DocumentPage.content))).where(DocumentPage.document_id == document_id)
+        )
+        if total_chars and total_chars > MAX_DOCUMENT_CHARS:
+            raise summary_too_large()
+        rows = db.execute(
+            select(DocumentPage.page_number, DocumentPage.content)
+            .where(DocumentPage.document_id == document_id)
+            .order_by(DocumentPage.page_number)
+        )
+        pages = [(page, content) for page, content in rows if content.strip()]
+        if not pages:
+            raise LLMProviderError(422, "This document has no extracted text to summarize. Use a file with selectable text.")
+        return document.original_filename, pages
+    except OperationalError:
+        raise LLMProviderError(503, "Could not load the document for summarization. Try again.") from None
+    finally:
+        db.rollback()
+
+
+async def _wait_for_disconnect(request: Request) -> None:
+    while not await request.is_disconnected():
+        await asyncio.sleep(0.1)
+
+
+@router.post("/api/documents/{document_id}/summary", response_model=SummaryResponse)
+async def create_document_summary(
+    document_id: uuid.UUID, payload: SummaryRequest, request: Request,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+) -> SummaryResponse:
+    deadline = asyncio.get_running_loop().time() + SUMMARY_TIMEOUT
+    user_id = current_user.id
+
+    async def generate() -> SummaryResponse:
+        filename, pages = await run_in_threadpool(_load_summary_source, db, document_id, user_id)
+        settings = get_settings()
+        provider = GroqProvider(settings.groq_api_key.get_secret_value(), settings.groq_model)
+        if summary_slot.locked():
+            raise LLMProviderError(429, "A document summary is already running. Try again when it finishes.")
+        async with summary_slot:
+            sections = await summarize_document(pages, payload.format, provider, deadline)
+        return SummaryResponse(
+            document_id=document_id, filename=filename, format=payload.format, sections=sections,
+            status="completed" if sections else "insufficient_content", model=provider.model,
+        )
+
+    work = asyncio.create_task(generate())
+    disconnect = asyncio.create_task(_wait_for_disconnect(request))
+    try:
+        async with asyncio.timeout_at(deadline):
+            done, _ = await asyncio.wait((work, disconnect), return_when=asyncio.FIRST_COMPLETED)
+            if disconnect in done:
+                raise HTTPException(status_code=499, detail="The summary request was canceled.")
+            return await work
+    except LLMProviderError as error:
+        raise HTTPException(status_code=error.status_code, detail=str(error)) from None
+    except TimeoutError:
+        raise HTTPException(status_code=504, detail="The summary deadline expired. Try a smaller document.") from None
+    finally:
+        for task in (work, disconnect):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(work, disconnect, return_exceptions=True)
 
 
 @router.delete("/api/documents/{document_id}", status_code=status.HTTP_204_NO_CONTENT)

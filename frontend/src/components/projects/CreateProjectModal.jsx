@@ -68,16 +68,16 @@ export default function CreateProjectModal({ open, onClose, onCreated }) {
 
   return createPortal((
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 p-4" onMouseDown={(event) => { if (event.target === event.currentTarget && !loading) onClose() }}>
-      <section ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="create-title" className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl sm:p-7">
+      <section ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="create-title" className="w-full max-w-lg rounded-2xl bg-surface p-6 shadow-2xl sm:p-7">
         <div className="flex items-start justify-between">
-          <div><p className="text-xs font-semibold uppercase tracking-widest text-brand-600">New workspace</p><h2 id="create-title" className="mt-1 text-xl font-semibold text-ink">Create a project</h2></div>
-          <button onClick={onClose} disabled={loading} aria-label="Close dialog" className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"><X size={19} /></button>
+          <h2 id="create-title" className="text-xl font-semibold text-ink">Create a project</h2>
+          <button onClick={onClose} disabled={loading} aria-label="Close dialog" className="rounded-lg p-1.5 text-muted hover:bg-canvas hover:text-ink"><X size={19} /></button>
         </div>
-        <p className="mt-2 text-sm text-muted">Give your study materials a place to live.</p>
+
         <form onSubmit={handleSubmit} className="mt-6 space-y-4">
           {error && <ErrorMessage onDismiss={() => setError('')}>{error}</ErrorMessage>}
-          <div><label htmlFor="project-name" className="field-label">Project name <span className="text-red-500">*</span></label><input id="project-name" className="text-input" autoFocus maxLength={120} value={name} onChange={(event) => setName(event.target.value)} placeholder="e.g. Cognitive Psychology" /></div>
-          <div><label htmlFor="project-description" className="field-label">Description <span className="font-normal text-slate-400">(optional)</span></label><textarea id="project-description" className="text-input min-h-28 resize-y" maxLength={2000} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="What are you studying in this space?" /></div>
+          <div><label htmlFor="project-name" className="field-label">Project name <span className="text-danger-ink">*</span></label><input id="project-name" className="text-input" autoFocus maxLength={120} value={name} onChange={(event) => setName(event.target.value)} placeholder="e.g. Cognitive Psychology" /></div>
+          <div><label htmlFor="project-description" className="field-label">Description <span className="font-normal text-muted">(optional)</span></label><textarea id="project-description" className="text-input min-h-28 resize-y" maxLength={2000} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="What are you studying in this space?" /></div>
           <div className="flex justify-end gap-3 pt-1"><button type="button" className="secondary-button" disabled={loading} onClick={onClose}>Cancel</button><button type="submit" className="primary-button" disabled={loading}>{loading ? 'Creating…' : 'Create project'}</button></div>
         </form>
       </section>

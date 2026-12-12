@@ -3,9 +3,18 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#f7f8fa" />
-    <meta name="description" content="A focused workspace for your study projects." />
-    <title>Studyspace — Personal Study Assistant</title>
+    <meta name="description" content="AskCampus project workspace" />
+    <link rel="icon" href="/favicon.ico" />
+    <title>AskCampus</title>
+    <script>
+      try {
+        if (localStorage.getItem('askcampus-theme') === 'dark') {
+          document.documentElement.dataset.theme = 'dark'
+        }
+      } catch {
+        // The app starts in light mode if browser storage is unavailable.
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>

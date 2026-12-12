@@ -49,10 +49,15 @@ class VectorStore:
             index.remove_ids(np.asarray(ids, dtype=np.int64))
 
     @staticmethod
-    def search(index, query: np.ndarray, top_k: int) -> list[tuple[int, float]]:
-        if not index.ntotal:
+    def search(index, query: np.ndarray, top_k: int, *, allowed_ids: list[int] | None = None) -> list[tuple[int, float]]:
+        if not index.ntotal or allowed_ids == []:
             return []
-        scores, ids = index.search(query, min(top_k, index.ntotal))
+        if allowed_ids is None:
+            scores, ids = index.search(query, min(top_k, index.ntotal))
+        else:
+            selector = faiss.IDSelectorBatch(np.asarray(allowed_ids, dtype=np.int64))
+            params = faiss.SearchParameters(sel=selector)
+            scores, ids = index.search(query, min(top_k, len(allowed_ids)), params=params)
         return [(int(key), float(np.clip(score, -1, 1))) for key, score in zip(ids[0], scores[0]) if key >= 0]
 
     @staticmethod

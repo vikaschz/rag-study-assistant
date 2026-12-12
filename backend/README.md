@@ -48,6 +48,8 @@ uvicorn app.main:app --reload
 
 The interactive API documentation is at `http://127.0.0.1:8000/docs`; health check is `GET /health`.
 
+For a quiz demo, start with `uvicorn app.main:app --workers 1`. Quiz attempts live in that worker's memory for 30 minutes, and restarting the backend clears them. Use the existing Groq configuration and select a processed document with extractable text. Extracted text is sent to Groq for question generation and review.
+
 ## Endpoints
 
 - `POST /api/auth/register` — JSON `{ "username", "email", "password" }`; returns public user fields.
@@ -63,6 +65,9 @@ The interactive API documentation is at `http://127.0.0.1:8000/docs`; health che
 - `GET /api/documents/{document_id}/pages/` — read extracted text by 1-based PDF page or PPTX slide number.
 - `DELETE /api/documents/{document_id}` — delete an owned document, its stored file, and its indexed text.
 - `POST /api/projects/{project_id}/search` — return ranked chunks with the source filename and page number.
+- `POST /api/documents/{document_id}/quiz` — create a 3–8 question quiz with `type` set to `mcq`, `short_answer`, or `mixed`; `question_count` defaults to 5.
+- `GET /api/quizzes/{quiz_id}` — return the owner's active questions or submitted results while the attempt is valid.
+- `POST /api/quizzes/{quiz_id}/submit` — score multiple-choice responses and reveal explanations, guided short-answer review, and source citations.
 
 Project, document, and `/api/auth/me` routes require `Authorization: Bearer <access_token>`. Registration returns 409 for duplicate username or email; login returns 401 for invalid credentials.
 

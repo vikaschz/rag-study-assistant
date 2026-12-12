@@ -35,7 +35,7 @@ export default function ProjectSearch({ projectId }) {
   }
 
   return (
-    <section className="mt-8 border-t border-line pt-7" aria-labelledby="search-heading">
+    <section className="min-w-0" aria-labelledby="search-heading">
       <h2 id="search-heading" className="text-lg font-semibold text-ink">Search document text</h2>
       <form className="my-4 flex flex-col gap-2 sm:flex-row" onSubmit={handleSearch}>
         <label className="sr-only" htmlFor="document-search">Search query</label>
@@ -59,7 +59,7 @@ export default function ProjectSearch({ projectId }) {
       {results?.length > 0 && (
         <ul className="space-y-3" aria-label="Search results">
           {results.map((result) => (
-            <li key={result.chunk_id} className="rounded-xl border border-line bg-white p-4">
+            <li key={result.chunk_id} className="rounded-xl border border-line bg-surface p-4">
               <p className="break-words text-sm font-semibold text-ink">{result.document_name}</p>
               <p className="mt-1 text-xs text-muted">
                 Page {result.page_number} · Similarity {result.similarity_score.toFixed(2)}

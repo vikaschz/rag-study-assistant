@@ -33,8 +33,9 @@ def list_projects(db: Session = Depends(get_db), current_user: User = Depends(ge
     return list(db.scalars(select(Project).where(Project.user_id == current_user.id).order_by(Project.created_at.desc())))
 
 
-def get_owned_project(project_id: uuid.UUID, db: Session, user_id: uuid.UUID) -> Project:
-    project = db.scalar(select(Project).where(Project.id == project_id, Project.user_id == user_id))
+def get_owned_project(project_id: uuid.UUID, db: Session, user_id: uuid.UUID, *, for_update: bool = False) -> Project:
+    statement = select(Project).where(Project.id == project_id, Project.user_id == user_id)
+    project = db.scalar(statement.with_for_update() if for_update else statement)
     if project is None:
         raise HTTPException(status_code=404, detail="Project not found")
     return project

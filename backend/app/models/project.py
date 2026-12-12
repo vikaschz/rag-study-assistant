@@ -27,3 +27,6 @@ class Project(Base):
     documents: Mapped[list["Document"]] = relationship(
         back_populates="project", cascade="all, delete-orphan", passive_deletes=True, foreign_keys="Document.project_id"
     )
+    conversations: Mapped[list["Conversation"]] = relationship(
+        back_populates="project", cascade="all, delete-orphan", passive_deletes=True
+    )

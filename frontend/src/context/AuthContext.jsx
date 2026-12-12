@@ -20,8 +20,8 @@ export function AuthProvider({ children }) {
       setToken(null)
       setUser(null)
     }
-    window.addEventListener('studyspace:unauthorized', onUnauthorized)
-    return () => window.removeEventListener('studyspace:unauthorized', onUnauthorized)
+    window.addEventListener('askcampus:unauthorized', onUnauthorized)
+    return () => window.removeEventListener('askcampus:unauthorized', onUnauthorized)
   }, [])
 
   useEffect(() => {

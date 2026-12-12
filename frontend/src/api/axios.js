@@ -18,7 +18,7 @@ api.interceptors.response.use(
   (error) => {
     if (error.response?.status === 401 && tokenStorage.get()) {
       tokenStorage.clear()
-      window.dispatchEvent(new Event('studyspace:unauthorized'))
+      window.dispatchEvent(new Event('askcampus:unauthorized'))
     }
     return Promise.reject(error)
   },
@@ -27,14 +27,18 @@ api.interceptors.response.use(
 export function getErrorMessage(error, fallback = 'Something went wrong. Please try again.') {
   if (!error.response) return 'Could not reach the server. Check your connection and try again.'
   const detail = error.response.data?.detail
-  if (typeof detail === 'string') return detail
+  if (typeof detail === 'string') return serviceMessage(detail, fallback)
   if (Array.isArray(detail)) {
     const messages = detail.map((item) => typeof item === 'string' ? item : item?.msg).filter(Boolean)
-    if (messages.length) return messages.join(' ')
+    if (messages.length) return serviceMessage(messages.join(' '), fallback)
   }
   const message = error.response.data?.message || error.response.data?.error
-  if (typeof message === 'string' && message.trim()) return message
+  if (typeof message === 'string' && message.trim()) return serviceMessage(message, fallback)
   return `${fallback} (HTTP ${error.response.status})`
+}
+
+export function serviceMessage(message, fallback) {
+  return /\b(groq|ollama|openai|ai)\b|groq_/i.test(message) ? fallback : message
 }
 
 export default api

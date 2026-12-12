@@ -15,15 +15,35 @@ export const documentService = {
     )
     return data
   },
-  async getProjectDocuments(projectId) {
-    const { data } = await api.get(`/api/projects/${encodeURIComponent(projectId)}/documents/`)
+  async getProjectDocuments(projectId, signal) {
+    const { data } = await api.get(`/api/projects/${encodeURIComponent(projectId)}/documents/`, { signal })
+    return data
+  },
+  async getPages(documentId, signal) {
+    const { data } = await api.get(`/api/documents/${encodeURIComponent(documentId)}/pages/`, { signal })
     return data
   },
   async getDocument(documentId) {
     const { data } = await api.get(`/api/documents/${encodeURIComponent(documentId)}`)
     return data
   },
+  async summarizeDocument(documentId, format, signal) {
+    const { data } = await api.post(
+      `/api/documents/${encodeURIComponent(documentId)}/summary`,
+      { format },
+      { signal, timeout: 210_000 },
+    )
+    return data
+  },
   async deleteDocument(documentId) {
     await api.delete(`/api/documents/${encodeURIComponent(documentId)}`)
+  },
+  async generateExamAnswer(documentId, question, marks, signal) {
+    const { data } = await api.post(
+      `/api/documents/${encodeURIComponent(documentId)}/exam-answer`,
+      { question, marks },
+      { signal, timeout: 60_000 },
+    )
+    return data
   },
 }
