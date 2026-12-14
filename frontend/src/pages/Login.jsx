@@ -22,6 +22,7 @@ export default function Login() {
 
   async function handleSubmit(event) {
     event.preventDefault()
+    if (busy) return
     setError('')
     if (!email.trim() || !/^\S+@\S+\.\S+$/.test(email.trim())) { setError('Enter a valid email address.'); return }
     if (!password) { setError('Enter your password.'); return }

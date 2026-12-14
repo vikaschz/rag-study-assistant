@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     vector_storage_path: Path = Path(__file__).resolve().parents[1] / "storage" / "vectors"
     groq_api_key: SecretStr = SecretStr("")
     groq_model: str = "openai/gpt-oss-20b"
+    gemini_api_key: SecretStr = SecretStr("")
+    gemini_model: str = "gemini-3.1-flash-lite"
 
     model_config = SettingsConfigDict(
         env_file=".env", env_file_encoding="utf-8", extra="ignore", enable_decoding=False
@@ -29,8 +31,11 @@ class Settings(BaseSettings):
     @classmethod
     def parse_cors_origins(cls, value: str | list[str]) -> list[str]:
         if isinstance(value, str):
-            return [origin.strip() for origin in value.split(",") if origin.strip()]
-        return value
+            value = value.split(",")
+        origins = [origin.strip() for origin in value if origin.strip()]
+        if "*" in origins:
+            raise ValueError("CORS_ORIGINS must list explicit origins when credentials are enabled.")
+        return origins
 
     @field_validator("access_token_expire_minutes")
     @classmethod

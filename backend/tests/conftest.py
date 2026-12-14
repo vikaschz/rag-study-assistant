@@ -6,7 +6,9 @@ os.environ["DATABASE_URL"] = "sqlite+pysqlite://"
 os.environ["JWT_SECRET_KEY"] = "test-only-secret-key-that-is-not-used-outside-tests"
 os.environ["JWT_ALGORITHM"] = "HS256"
 os.environ["ACCESS_TOKEN_EXPIRE_MINUTES"] = "30"
+os.environ["GEMINI_API_KEY"] = ""
 
+import httpx
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
@@ -16,6 +18,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.config import get_settings
 from app.database import Base, get_db
+from app import main
 from app.main import app
 from app.services import document_storage
 from app.services.embedding_service import embedding_service
@@ -90,7 +93,19 @@ def isolated_document_services(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def client():
+def groq_transport(monkeypatch):
+    handlers = {}
+
+    async def dispatch(request):
+        result = handlers["respond"](request)
+        return await result if hasattr(result, "__await__") else result
+
+    monkeypatch.setattr(main, "create_groq_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(dispatch)))
+    return handlers
+
+
+@pytest.fixture
+def client(groq_transport):
     with TestClient(app) as test_client:
         yield test_client
 

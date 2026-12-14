@@ -48,7 +48,29 @@ uvicorn app.main:app --reload
 
 The interactive API documentation is at `http://127.0.0.1:8000/docs`; health check is `GET /health`.
 
-For a quiz demo, start with `uvicorn app.main:app --workers 1`. Quiz attempts live in that worker's memory for 30 minutes, and restarting the backend clears them. Use the existing Groq configuration and select a processed document with extractable text. Extracted text is sent to Groq for question generation and review.
+For a steady quiz demo, start with `uvicorn app.main:app --workers 1`. Use `uvicorn app.main:app --reload` for development. Uvicorn treats reload and an explicit worker count as separate modes, so use these commands in place of `uvicorn app.main:app --reload --workers 1`. One worker keeps quiz generation and submission in the same memory. Attempts expire after 30 minutes, and a backend restart clears them. [Uvicorn settings](https://uvicorn.dev/settings/#production)
+
+Set `CORS_ORIGINS` to a comma-separated list of frontend origins, including their schemes and ports. The default permits Vite at `http://localhost:5173` and `http://127.0.0.1:5173`. Login permits 12 requests per client IP per minute, and registration permits 8. These limits are held in each backend process.
+
+## Try Gemini for Short summaries
+
+Create a key in [Google AI Studio](https://aistudio.google.com/apikey) and set it in the local `backend/.env` file. Restart the backend, then select **Short** in the summary tab. A blank key selects Groq. `GEMINI_MODEL` defaults to `gemini-3.1-flash-lite`. [Gemini pricing and free-tier data use](https://aistudio.google.com/docs/pricing#gemini-3.1-flash-lite)
+
+```dotenv
+GEMINI_API_KEY=your_key_here
+GEMINI_MODEL=gemini-3.1-flash-lite
+```
+
+## Manual demo verification
+
+Use a demo account and create a project with three files whose contents you can verify. Use a text-based PDF of 15–20 pages, a DOCX with headings and at least one table, and a PPTX with multiple text slides. Use a processed source with enough material to generate quiz questions.
+
+1. Upload each file and wait for **Ready**. Inspect the extracted text and page counts. Compare two PDF pages and two PPTX slides against the originals. For a DOCX, compare the headings and table text against extracted page 1, which groups the document text.
+2. Ask a factual question with a known answer for each file, then ask a follow-up and an unrelated question. Check the claims, citations and insufficient-content response. Open the cited pages and compare the excerpts with the extracted text.
+3. Generate a Short, Detailed, and Key Points summary for each file. Check at least one claim and its citation in each format.
+4. Generate and submit a quiz for each file. Compare a correct answer, an explanation, and its supporting page or slide with the source. Verify the score with known right and wrong answers.
+5. Generate a 2-, 5-, and 10-mark exam answer for each file. Check citations, excerpts and whether the detail fits the mark count.
+6. Record the filename, feature, result, and any citation mismatch for each run. If Groq returns 429, record the time, response status, any `Retry-After` value, the retry attempts and delays in the backend logs, and the final outcome. Keep API keys and document contents out of the verification log.
 
 ## Endpoints
 

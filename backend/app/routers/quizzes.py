@@ -11,9 +11,8 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from app.config import get_settings
 from app.database import get_db
-from app.deps import get_current_user
+from app.deps import get_current_user, get_groq_provider
 from app.models import DocumentPage, User
 from app.routers.documents import _require_owned_document, _require_study_document, _wait_for_disconnect
 from app.routers.projects import get_owned_project
@@ -118,6 +117,7 @@ def _load_quiz_source(db: Session, document_id: UUID, user_id: UUID) -> tuple[st
 async def create_quiz(
     document_id: UUID, payload: QuizRequest, request: Request, response: Response,
     db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+    provider: GroqProvider = Depends(get_groq_provider),
 ) -> ActiveQuiz | InsufficientQuiz:
     user_id = current_user.id
     deadline = asyncio.get_running_loop().time() + QUIZ_TIMEOUT
@@ -132,8 +132,6 @@ async def create_quiz(
                 _prune()
                 if len(attempts) >= MAX_ATTEMPTS or sum(item.owner == user_id for item in attempts.values()) >= MAX_USER_ATTEMPTS:
                     raise LLMProviderError(429, "Too many recent quizzes. Wait for an attempt to expire.")
-            settings = get_settings()
-            provider = GroqProvider(settings.groq_api_key.get_secret_value(), settings.groq_model)
             questions = await generate_quiz(segments, payload, provider, deadline)
             if not questions:
                 return InsufficientQuiz()
@@ -155,8 +153,7 @@ async def create_quiz(
                 raise HTTPException(499, "Quiz generation was canceled.")
             return await work
     except LLMProviderError as error:
-        headers = {"Retry-After": str(error.retry_after)} if error.retry_after is not None else None
-        raise HTTPException(error.status_code, detail=str(error), headers=headers) from None
+        raise HTTPException(error.status_code, detail=str(error), headers=error.headers) from None
     except TimeoutError:
         raise HTTPException(504, "Quiz generation timed out. Try again.") from None
     finally:

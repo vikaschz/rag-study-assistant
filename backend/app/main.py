@@ -1,17 +1,38 @@
+from contextlib import asynccontextmanager
+
+import httpx
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import get_settings
 from app.routers import auth, chat, conversations, documents, exam_answers, projects, quizzes, search
 
+from app.services.auth_limit import AuthRateLimiter
+from app.services.llm_provider import GroqProvider
+
+
+def create_groq_client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        timeout=httpx.Timeout(GroqProvider.timeout_seconds, connect=5.0, pool=5.0),
+        limits=httpx.Limits(max_connections=10, max_keepalive_connections=5),
+    )
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    async with create_groq_client() as client:
+        yield {"groq_client": client, "auth_limiter": AuthRateLimiter()}
+
+
 settings = get_settings()
-app = FastAPI(title="Personal Study Assistant API", version="0.1.0")
+app = FastAPI(title="Personal Study Assistant API", version="0.1.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=settings.cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Retry-After"],
 )
 app.include_router(auth.router)
 app.include_router(projects.router)

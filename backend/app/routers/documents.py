@@ -11,7 +11,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.config import get_settings
 from app.database import get_db
-from app.deps import get_current_user
+from app.deps import get_current_user, get_groq_provider
 from app.models import Document, DocumentChunk, DocumentPage, Project, User
 from app.routers.projects import get_owned_project
 from app.schemas.document import DocumentPageRead, DocumentPagesRead, DocumentRead
@@ -21,6 +21,7 @@ from app.services.document_index import IndexingError, commit_index, index_docum
 from app.services.document_extractor import ExtractionError, extract_document
 from app.services.document_storage import DocumentFileError
 from app.services.document_summary import MAX_DOCUMENT_CHARS, SUMMARY_TIMEOUT, summarize_document, summary_too_large
+from app.services.gemini_provider import GeminiProvider
 from app.services.llm_provider import GroqProvider, LLMProviderError
 from app.services.vector_store import VectorStore, get_vector_store
 
@@ -255,6 +256,7 @@ async def _wait_for_disconnect(request: Request) -> None:
 async def create_document_summary(
     document_id: uuid.UUID, payload: SummaryRequest, request: Request,
     db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+    provider: GroqProvider = Depends(get_groq_provider),
 ) -> SummaryResponse:
     deadline = asyncio.get_running_loop().time() + SUMMARY_TIMEOUT
     user_id = current_user.id
@@ -262,14 +264,18 @@ async def create_document_summary(
     async def generate() -> SummaryResponse:
         filename, pages = await run_in_threadpool(_load_summary_source, db, document_id, user_id)
         settings = get_settings()
-        provider = GroqProvider(settings.groq_api_key.get_secret_value(), settings.groq_model)
+        gemini_key = settings.gemini_api_key.get_secret_value().strip()
+        summary_provider = provider
+        if payload.format == "short" and gemini_key:
+            summary_provider = GeminiProvider(gemini_key, settings.gemini_model, request.state.groq_client)
         if summary_slot.locked():
             raise LLMProviderError(429, "A document summary is already running. Try again when it finishes.")
         async with summary_slot:
-            sections = await summarize_document(pages, payload.format, provider, deadline)
+            sections = await summarize_document(pages, payload.format, summary_provider, deadline)
         return SummaryResponse(
             document_id=document_id, filename=filename, format=payload.format, sections=sections,
-            status="completed" if sections else "insufficient_content", model=provider.model,
+            status="completed" if sections else "insufficient_content",
+            provider=summary_provider.name, model=summary_provider.model,
         )
 
     work = asyncio.create_task(generate())
@@ -281,7 +287,7 @@ async def create_document_summary(
                 raise HTTPException(status_code=499, detail="The summary request was canceled.")
             return await work
     except LLMProviderError as error:
-        raise HTTPException(status_code=error.status_code, detail=str(error)) from None
+        raise HTTPException(status_code=error.status_code, detail=str(error), headers=error.headers) from None
     except TimeoutError:
         raise HTTPException(status_code=504, detail="The summary deadline expired. Try a smaller document.") from None
     finally:

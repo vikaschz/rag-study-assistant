@@ -26,7 +26,7 @@ class SummaryResponse(BaseModel):
     format: SummaryFormat
     status: Literal["completed", "insufficient_content"]
     sections: list[SummarySection]
-    provider: Literal["groq"] = "groq"
+    provider: Literal["groq", "gemini"] = "groq"
     model: str
 
 
@@ -34,11 +34,15 @@ class StrictOutput(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
+class BatchEvidence(StrictOutput):
+    segment_id: str
+    excerpt: str
+
+
 class BatchEntry(StrictOutput):
     heading: str | None
     text: str
-    segment_id: str
-    excerpt: str
+    evidence: list[BatchEvidence] = Field(min_length=1, max_length=8)
 
 
 class BatchOutput(StrictOutput):
@@ -53,13 +57,3 @@ class MergeEntry(StrictOutput):
 
 class MergeOutput(StrictOutput):
     entries: list[MergeEntry]
-
-
-class ReviewVerdict(StrictOutput):
-    entry_id: str
-    verdict: Literal["supported", "unsupported", "redundant"]
-    duplicate_of: str | None
-
-
-class ReviewOutput(StrictOutput):
-    verdicts: list[ReviewVerdict]

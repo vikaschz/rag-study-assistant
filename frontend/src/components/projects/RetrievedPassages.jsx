@@ -6,7 +6,7 @@ export default function RetrievedPassages({ message, onOpenPage }) {
   return (
     <aside id="passages" className="surface min-w-0 scroll-mt-20 p-4 min-[1150px]:h-full min-[1150px]:min-h-[34rem]" aria-labelledby="passages-heading">
       <h2 id="passages-heading" className="font-semibold text-ink">Retrieved passages</h2>
-      {message && <p className="mt-1 text-xs text-muted">{sources.length} retrieved · {sources.filter((source) => cited.has(source.source_id)).length} used in the answer</p>}
+      {message && <p className="mt-1 text-xs text-muted">{sources.length} passages · {sources.filter((source) => cited.has(source.source_id)).length} used in the answer</p>}
       {sources.length ? (
         <ul className="mt-4 space-y-3">
           {sources.map((source) => (
@@ -15,10 +15,12 @@ export default function RetrievedPassages({ message, onOpenPage }) {
                 <p className="min-w-0 break-words text-xs font-semibold text-ink [overflow-wrap:anywhere]">{source.filename}</p>
                 <span className="citation shrink-0">p. {source.page_number}</span>
               </div>
-              <div className="mt-2 flex items-center gap-2">
-                <meter min={0} max={1} value={Math.max(0, Math.min(1, source.similarity))} aria-label="Relevance score" className="relevance-meter h-2 min-w-0 flex-1" />
-                <span className="font-mono text-xs font-semibold text-teal-ink">{source.similarity.toFixed(2)}</span>
-              </div>
+              {Number.isFinite(source.similarity) ? (
+                <div className="mt-2 flex items-center gap-2">
+                  <meter min={0} max={1} value={Math.max(0, Math.min(1, source.similarity))} aria-label="Relevance score" className="relevance-meter h-2 min-w-0 flex-1" />
+                  <span className="font-mono text-xs font-semibold text-teal-ink">{source.similarity.toFixed(2)}</span>
+                </div>
+              ) : <p className="mt-2 text-xs text-muted">Previous page context</p>}
               {cited.has(source.source_id) && <span className="mt-2 inline-block text-xs font-medium text-teal-ink">Used in answer</span>}
               {source.excerpt.length > 140 ? (
                 <details className="group mt-2 text-xs leading-5 text-ink">

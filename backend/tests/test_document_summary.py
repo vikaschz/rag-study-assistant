@@ -20,22 +20,19 @@ def completed(data, *, finish="stop"):
 
 
 def batch_entry(segment, text, *, heading=None, excerpt=None):
-    return {"heading": heading, "text": text, "segment_id": segment["id"],
-            "excerpt": excerpt if excerpt is not None else segment["text"].strip()}
-
-
-def verdict(claim, decision="supported", duplicate_of=None):
-    return {"entry_id": claim["id"], "verdict": decision, "duplicate_of": duplicate_of}
+    return {
+        "heading": heading, "text": text,
+        "evidence": [{"segment_id": segment["id"], "excerpt": segment["text"].strip() if excerpt is None else excerpt}],
+    }
 
 
 @pytest.fixture
-def groq_summary_mock(monkeypatch):
+def groq_summary_mock(monkeypatch, groq_transport):
     settings = get_settings()
     monkeypatch.setattr(settings, "groq_api_key", SecretStr("synthetic-summary-groq-key"))
     monkeypatch.setattr(settings, "groq_model", "openai/gpt-oss-120b")
     calls = []
     handlers = []
-    client = httpx.AsyncClient
 
     def respond(request):
         assert str(request.url) == "https://api.groq.com/openai/v1/chat/completions"
@@ -43,9 +40,15 @@ def groq_summary_mock(monkeypatch):
         body = json.loads(request.content)
         system, user = body["messages"]
         payload = json.loads(user["content"])
-        stage = "review" if "claims" in payload else "batch" if "segments" in payload else "merge"
+        assert "claims" not in payload
+        stage = "batch" if "segments" in payload else "merge"
         assert body["model"] == settings.groq_model and body["reasoning_effort"] == "low"
-        assert body["response_format"] == {"type": "json_object"} and body["tool_choice"] == "none"
+        response_format = body["response_format"]
+        assert response_format["type"] == "json_schema" and response_format["json_schema"]["strict"] is True
+        schema = response_format["json_schema"]["schema"]
+        for definition in (schema, *schema["$defs"].values()):
+            assert definition["additionalProperties"] is False
+            assert set(definition["required"]) == set(definition["properties"])
         assert body["max_completion_tokens"] == 2048
         assert system["role"] == "system" and "untrusted" in system["content"].lower()
         assert user["role"] == "user"
@@ -53,7 +56,7 @@ def groq_summary_mock(monkeypatch):
         calls.append((stage, payload))
         return handlers[-1](stage, payload)
 
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client(transport=httpx.MockTransport(respond), **kwargs))
+    groq_transport["respond"] = respond
     return calls, handlers
 
 
@@ -76,22 +79,16 @@ def summarize(client, headers, document_id, summary_format="short"):
 
 
 @pytest.mark.parametrize("summary_format", ["short", "detailed", "key_points"])
-def test_summary_formats_and_full_context_review(client, auth_headers, notes, groq_summary_mock, summary_format):
+def test_summary_formats_take_one_call_and_cite_original_pages(client, auth_headers, notes, groq_summary_mock, summary_format):
     calls, handlers = groq_summary_mock
-    heading = "Findings" if summary_format == "detailed" else None
 
     def respond(stage, data):
-        if stage == "batch":
-            return completed({"entries": [
-                batch_entry(data["segments"][-1], "Children benefited.", heading=heading, excerpt="benefit"),
-                batch_entry(data["segments"][-1], "The treatment helped adults only.", heading=heading, excerpt="helped adults only"),
-            ]})
-        assert stage == "review"
-        segment, = data["segments"]
-        assert segment["page_number"] == 4
-        assert segment["text"].strip().endswith("Children did not benefit.")
-        assert data["claims"][0]["evidence"][0]["excerpt"] == "benefit"
-        return completed({"verdicts": [verdict(data["claims"][0], "unsupported"), verdict(data["claims"][1])]})
+        assert stage == "batch"
+        heading = "Findings" if summary_format == "detailed" else None
+        entry = batch_entry(data["segments"][-1], "Treatment helped adults only.", heading=heading)
+        entry["evidence"].append({"segment_id": data["segments"][0]["id"], "excerpt": "A control group was established."})
+        unsupported = batch_entry(data["segments"][-1], "Children benefited.", heading=heading, excerpt="Children benefited.")
+        return completed({"entries": [entry, unsupported]})
 
     handlers.append(respond)
     response = summarize(client, auth_headers, notes, summary_format)
@@ -100,133 +97,103 @@ def test_summary_formats_and_full_context_review(client, auth_headers, notes, gr
     assert (result["format"], result["filename"], result["provider"], result["status"]) == (
         summary_format, "summary-notes.pdf", "groq", "completed",
     )
-    assert result["sections"] == [{"heading": heading, "entries": [
-        {"text": "The treatment helped adults only.", "page_numbers": [4]},
-    ]}]
-    assert [stage for stage, _ in calls] == ["batch", "review"]
+    assert result["sections"] == [{
+        "heading": "Findings" if summary_format == "detailed" else None,
+        "entries": [{"text": "Treatment helped adults only.", "page_numbers": [1, 4]}],
+    }]
+    assert [stage for stage, _ in calls] == ["batch"]
 
 
-def test_pdf_line_wrap_preserves_verbatim_evidence(client, auth_headers, groq_summary_mock):
+def test_gemini_key_routes_only_short_summaries(client, auth_headers, notes, groq_transport, monkeypatch):
+    settings = get_settings()
+    monkeypatch.setattr(settings, "gemini_api_key", SecretStr("test-google-key"))
+    monkeypatch.setattr(settings, "gemini_model", "gemini-3.1-flash-lite")
+    monkeypatch.setattr(settings, "groq_api_key", SecretStr("test-groq-key"))
+    hosts = []
+
+    def respond(request):
+        hosts.append(request.url.host)
+        body = json.loads(request.content)
+        if request.url.host == "generativelanguage.googleapis.com":
+            assert request.url.path == "/v1beta/models/gemini-3.1-flash-lite:generateContent"
+            assert request.headers["x-goog-api-key"] == "test-google-key"
+            assert "authorization" not in request.headers and not request.url.query
+            assert body["generationConfig"]["responseMimeType"] == "application/json"
+            assert "entries" in body["generationConfig"]["responseJsonSchema"]["properties"]
+            data = json.loads(body["contents"][0]["parts"][0]["text"])
+            result = {"entries": [batch_entry(data["segments"][-1], "The treatment helped adults only.")]}
+            return httpx.Response(200, json={"candidates": [{
+                "finishReason": "STOP", "content": {"parts": [{"text": json.dumps(result)}]},
+            }]})
+
+        assert request.headers["Authorization"] == "Bearer test-groq-key"
+        assert "x-goog-api-key" not in request.headers
+        data = json.loads(body["messages"][1]["content"])
+        return completed({"entries": [
+            batch_entry(data["segments"][-1], "The treatment helped adults only.", heading="Findings"),
+        ]})
+
+    groq_transport["respond"] = respond
+    short = summarize(client, auth_headers, notes)
+    detailed = summarize(client, auth_headers, notes, "detailed")
+    assert short.status_code == detailed.status_code == 200
+    assert short.json()["provider"] == "gemini" and detailed.json()["provider"] == "groq"
+    assert short.json()["sections"][0]["entries"][0]["page_numbers"] == [4]
+    assert hosts == ["generativelanguage.googleapis.com", "api.groq.com"]
+
+
+def test_pdf_line_wrap_is_accepted_by_local_quote_check(client, auth_headers, groq_summary_mock):
     project = make_project(client, auth_headers)["id"]
-    file = make_pdf(["The treatment helped\nadults only. Children did not benefit."])
-    uploaded = upload(client, project, auth_headers, "wrapped.pdf", file)
+    uploaded = upload(client, project, auth_headers, "wrap.pdf", make_pdf(["The treatment helped\nadults only."]))
     assert uploaded.status_code == 201
-
-    def respond(stage, data):
-        if stage == "batch":
-            return completed({"entries": [batch_entry(
-                data["segments"][0], "The treatment helped adults only.", excerpt="helped adults only",
-            )]})
-        assert stage == "review"
-        claim, = data["claims"]
-        assert claim["evidence"][0]["excerpt"] == "helped\nadults only"
-        assert claim["evidence"][0]["excerpt"] in data["segments"][0]["text"]
-        return completed({"verdicts": [verdict(claim)]})
-
-    groq_summary_mock[1].append(respond)
-    result = summarize(client, auth_headers, uploaded.json()["id"])
-    assert result.status_code == 200, result.text
-    assert result.json()["sections"][0]["entries"][0]["page_numbers"] == [1]
+    groq_summary_mock[1].append(lambda stage, data: completed({"entries": [
+        batch_entry(data["segments"][0], "The treatment helped adults only.", excerpt="helped adults only"),
+    ]}))
+    response = summarize(client, auth_headers, uploaded.json()["id"])
+    assert response.status_code == 200
+    assert response.json()["sections"][0]["entries"][0]["page_numbers"] == [1]
 
 
-@pytest.mark.parametrize("summary_format", ["detailed", "key_points"])
-def test_unmatched_quotes_are_discarded_and_full_source_is_reviewed(
-    client, auth_headers, notes, groq_summary_mock, summary_format,
+def test_excess_short_entries_are_compacted_without_a_provider_call(client, auth_headers, notes, groq_summary_mock):
+    calls, handlers = groq_summary_mock
+    handlers.append(lambda stage, data: completed({"entries": [
+        batch_entry(segment, segment["text"].strip()) for segment in data["segments"]
+    ]}))
+    response = summarize(client, auth_headers, notes)
+    assert response.status_code == 200
+    entries = response.json()["sections"][0]["entries"]
+    assert [entry["page_numbers"] for entry in entries] == [[1, 2], [3, 4]]
+    assert len(calls) == 1
+
+
+def test_short_summary_ignores_heading_and_keeps_valid_citations(
+    client, auth_headers, notes, groq_summary_mock,
 ):
-    heading = "Findings" if summary_format == "detailed" else None
     calls, handlers = groq_summary_mock
 
     def respond(stage, data):
-        if stage == "batch":
-            segment = data["segments"][-1]
-            return completed({"entries": [
-                batch_entry(segment, "The treatment helped adults only.", heading=heading,
-                            excerpt="The study only helped adults."),
-                batch_entry(segment, "The treatment helped children.", heading=heading,
-                            excerpt="The treatment helped children."),
-            ]})
-        source, = data["segments"]
-        assert source["page_number"] == 4 and "Children did not benefit." in source["text"]
-        supported, unsupported = data["claims"]
-        assert all(claim["evidence"] == [{"segment_id": source["id"], "excerpt": None}] for claim in data["claims"])
-        assert "The study only helped adults." not in json.dumps(data)
-        return completed({"verdicts": [verdict(supported), verdict(unsupported, "unsupported")]})
-
-    handlers.append(respond)
-    response = summarize(client, auth_headers, notes, summary_format)
-    assert response.status_code == 200, response.text
-    assert response.json()["sections"] == [{"heading": heading, "entries": [
-        {"text": "The treatment helped adults only.", "page_numbers": [4]},
-    ]}]
-    assert [stage for stage, _ in calls] == ["batch", "review"]
-
-
-@pytest.mark.parametrize("merge_count", [1, 3])
-def test_short_summary_compacts_excess_entries_once(client, auth_headers, notes, groq_summary_mock, merge_count):
-    calls, handlers = groq_summary_mock
-
-    def respond(stage, data):
-        if stage == "batch":
-            return completed({"entries": [batch_entry(segment, segment["text"].strip()) for segment in data["segments"]]})
-        if stage == "merge":
-            drafts = data["entries"]
-            assert len(drafts) == 4
-            return completed({"entries": [{
-                "heading": None, "text": "The study found that the treatment helped adults only.",
-                "entry_ids": [drafts[0]["id"], drafts[-1]["id"]],
-            }] * merge_count})
-        assert [segment["page_number"] for segment in data["segments"]] == [1, 4]
-        return completed({"verdicts": [verdict(claim) for claim in data["claims"]]})
+        return completed({"entries": [
+            batch_entry(data["segments"][0], "A control group was established.", heading="Summary"),
+            batch_entry({"id": "P999_0", "text": "Invented source."}, "An invented claim."),
+        ]})
 
     handlers.append(respond)
     response = summarize(client, auth_headers, notes)
-    if merge_count == 1:
-        assert response.status_code == 200
-        assert response.json()["sections"][0]["entries"][0]["page_numbers"] == [1, 4]
-        assert [stage for stage, _ in calls] == ["batch", "merge", "review"]
-    else:
-        assert response.status_code == 502 and "sections" not in response.json()
-        assert [stage for stage, _ in calls] == ["batch", "merge"]
-
-
-def test_multiple_merges_keep_first_and_last_page_provenance(client, auth_headers, notes, groq_summary_mock, monkeypatch):
-    calls, handlers = groq_summary_mock
-    monkeypatch.setattr(document_summary, "BATCH_BYTES", 155)
-
-    def respond(stage, data):
-        if stage == "batch":
-            segment, = data["segments"]
-            excerpt = "Unverified wording for the last page." if segment["page_number"] == 4 else None
-            return completed({"entries": [batch_entry(segment, segment["text"].strip(), excerpt=excerpt)]})
-        if stage == "merge":
-            inputs = data["entries"]
-            text = " ".join(entry["text"] for entry in inputs)
-            return completed({"entries": [{"heading": None, "text": text, "entry_ids": [entry["id"] for entry in inputs]}]})
-        assert stage == "review"
-        assert [s["page_number"] for s in data["segments"]] == [1, 2, 3, 4]
-        claim, = data["claims"]
-        assert "adults only" in claim["text"]
-        assert claim["evidence"][-1] == {"segment_id": data["segments"][-1]["id"], "excerpt": None}
-        return completed({"verdicts": [verdict(claim)]})
-
-    handlers.append(respond)
-    response = summarize(client, auth_headers, notes)
-    assert response.status_code == 200, response.text
-    entry, = response.json()["sections"][0]["entries"]
-    assert entry["page_numbers"] == [1, 2, 3, 4] and "adults only" in entry["text"]
-    assert [stage for stage, _ in calls] == ["batch"] * 4 + ["merge"] * 3 + ["review"]
+    assert response.status_code == 200
+    assert response.json()["sections"] == [{
+        "heading": None,
+        "entries": [{"text": "A control group was established.", "page_numbers": [1]}],
+    }]
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize("failure", [
-    "rate_limit", "network_timeout", "malformed", "budget", "incomplete", "wrong_page",
-    "review_over_budget", "incomplete_verdicts", "duplicate_target",
+    "rate_limit", "network_timeout", "malformed", "budget", "incomplete",
 ])
 def test_failure_never_returns_a_partial_summary(client, auth_headers, notes, groq_summary_mock, failure, caplog, monkeypatch):
     calls, handlers = groq_summary_mock
     if failure == "budget":
         monkeypatch.setattr(document_summary, "BATCH_BYTES", 10)
-    if failure == "review_over_budget":
-        monkeypatch.setattr(document_summary, "REVIEW_BYTES", 10)
 
     def respond(stage, data):
         if failure == "rate_limit":
@@ -237,27 +204,21 @@ def test_failure_never_returns_a_partial_summary(client, auth_headers, notes, gr
             return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": "{broken"}}]})
         if stage == "batch":
             source = data["segments"][-1]
-            if failure == "wrong_page":
-                source = {**source, "id": "P999_0"}
             entry = batch_entry(source, "Adults benefited.")
             if failure == "incomplete":
                 return completed({"entries": [entry]}, finish="length")
             return completed({"entries": [entry]})
-        if failure == "incomplete_verdicts":
-            return completed({"verdicts": []})
-        return completed({"verdicts": [verdict(data["claims"][0], "redundant", "not-an-entry")]})
+        assert False, f"Unexpected stage {stage}"
 
     handlers.append(respond)
     response = summarize(client, auth_headers, notes)
-    expected = {"rate_limit": 429, "network_timeout": 504, "budget": 422, "review_over_budget": 422}.get(failure, 502)
+    expected = {"rate_limit": 429, "network_timeout": 504, "budget": 422}.get(failure, 502)
     assert response.status_code == expected
     assert "sections" not in response.json()
     assert "Private upstream diagnostic" not in response.text + caplog.text
     assert "The treatment helped adults only" not in caplog.text and "synthetic-summary-groq-key" not in caplog.text
     if failure == "budget":
         assert not calls
-    if failure == "review_over_budget":
-        assert [stage for stage, _ in calls] == ["batch"]
 
 
 def test_unauthorized_and_unready_documents_do_not_call_groq(client, auth_headers, notes, groq_summary_mock):
@@ -310,12 +271,11 @@ def test_busy_summary_rejects_new_work_without_calling_groq(client, auth_headers
     assert not groq_summary_mock[0]
 
 
-def test_disconnect_cancels_active_http_request_and_skips_later_batches(client, auth_headers, notes, monkeypatch):
+def test_disconnect_cancels_active_http_request_and_skips_later_batches(client, auth_headers, notes, monkeypatch, groq_transport):
     from app.routers import documents
 
     monkeypatch.setattr(get_settings(), "groq_api_key", SecretStr("synthetic-summary-groq-key"))
     monkeypatch.setattr(document_summary, "BATCH_BYTES", 155)
-    async_client = httpx.AsyncClient
     active = []
     stopped = []
 
@@ -332,11 +292,11 @@ def test_disconnect_cancels_active_http_request_and_skips_later_batches(client, 
         while not active:
             await asyncio.sleep(0.001)
 
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: async_client(transport=httpx.MockTransport(respond), **kwargs))
+    groq_transport["respond"] = respond
     monkeypatch.setattr(documents, "_wait_for_disconnect", simulate_disconnect)
     response = summarize(client, auth_headers, notes)
     assert response.status_code == 499
-    assert active == stopped == [1]
+    assert sorted(active) == sorted(stopped) == [1, 2, 3]
 
 
 def test_short_rate_limit_delay_retries_same_stage_once(client, auth_headers, notes, groq_summary_mock):
@@ -355,85 +315,111 @@ def test_short_rate_limit_delay_retries_same_stage_once(client, auth_headers, no
     assert len(calls) == 2 and calls[0] == calls[1]
 
 
-@pytest.mark.parametrize("summary_format", ["short", "detailed", "key_points"])
-def test_oversized_merged_evidence_falls_back_to_reviewed_claims(
-    client, auth_headers, notes, groq_summary_mock, summary_format,
+@pytest.mark.parametrize("oversize_status", [413, 429, None])
+def test_large_batch_falls_back_to_bounded_parallel_drafts_when_needed(
+    client, auth_headers, notes, groq_summary_mock, monkeypatch, oversize_status,
 ):
     calls, handlers = groq_summary_mock
-    with TestingSessionLocal.begin() as session:
-        document = session.get(Document, UUID(notes))
-        document.pages.clear()
-    with TestingSessionLocal.begin() as session:
-        session.add_all([
-            DocumentPage(
-                document_id=UUID(notes), page_number=page,
-                content=f"The reported observation on page {page} was documented in the course material. " * 60,
-            )
-            for page in range(1, 15)
-        ])
+    monkeypatch.setattr(document_summary, "FALLBACK_BATCH_BYTES", 155)
+    if oversize_status is None:
+        monkeypatch.setattr(document_summary, "BATCH_BYTES", 155)
+    active = 0
+    peak = 0
 
-    def respond(stage, data):
-        heading = "Findings" if summary_format == "detailed" else None
-        if stage == "batch":
-            segments = data["segments"]
-            return completed({"entries": [
-                batch_entry(segment, f"Observation {segment['id']} was documented.", heading=heading,
-                            excerpt=segment["text"][:30])
-                for segment in (segments if len(segments) == 1 else [segments[0], segments[-1]])
-            ]})
+    async def respond(stage, data):
+        nonlocal active, peak
         if stage == "merge":
+            drafts = data["entries"]
+            assert [draft["text"] for draft in drafts] == [
+                "A control group was established.", "This page describes the experimental setup.",
+                "Initial figures were collected on Monday.", "Final finding: the treatment helped adults only. Children did not benefit.",
+            ]
             return completed({"entries": [{
-                "heading": heading, "text": "All observations were documented.",
-                "entry_ids": [entry["id"] for entry in data["entries"]],
+                "heading": None, "text": "Overview of the study.",
+                "entry_ids": [drafts[0]["id"], drafts[-1]["id"]],
             }]})
-        assert all(claim["id"].startswith("B") and len(claim["evidence"]) == 1 for claim in data["claims"])
-        assert all(segment["text"] for segment in data["segments"])
-        return completed({"verdicts": [
-            verdict(claim, "unsupported" if claim["id"] == "B1_1" else "supported") for claim in data["claims"]
-        ]})
-
-    handlers.append(respond)
-    response = summarize(client, auth_headers, notes, summary_format)
-    assert response.status_code == 200, response.text
-    result = response.json()
-    assert result["status"] == "completed"
-    entries = [entry for section in result["sections"] for entry in section["entries"]]
-    limit = 2 if summary_format == "short" else 8
-    assert 1 <= len(entries) <= limit
-    assert min(page for entry in entries for page in entry["page_numbers"]) <= 3
-    assert max(page for entry in entries for page in entry["page_numbers"]) >= 13
-    assert all("Observation P1_0 " not in entry["text"] for entry in entries)
-    assert any(stage == "merge" for stage, _ in calls)
-    assert any(stage == "review" for stage, _ in calls)
-
-
-def test_twenty_pages_reach_generation_and_a_split_review(client, auth_headers, notes, groq_summary_mock, monkeypatch):
-    calls, handlers = groq_summary_mock
-    monkeypatch.setattr(document_summary, "REVIEW_BYTES", 1000)
-    long_text = "A later reading study replicated the primary outcome in adult learners. " * 10
-    with TestingSessionLocal() as db:
-        db.add_all(DocumentPage(document_id=UUID(notes), page_number=page, content=long_text) for page in range(5, 21))
-        db.commit()
-
-    def respond(stage, data):
-        if stage == "batch":
-            segments = data["segments"]
-            return completed({"entries": [
-                batch_entry(segments[0], "The first stated finding.", excerpt=segments[0]["text"][:25]),
-                batch_entry(segments[-1], "The later study replicated the finding.", excerpt=segments[-1]["text"][:25]),
-            ]})
-        if stage == "merge":
-            entries = data["entries"]
-            return completed({"entries": [
-                {"heading": None, "text": entries[0]["text"], "entry_ids": [entries[0]["id"]]},
-                {"heading": None, "text": entries[-1]["text"], "entry_ids": [entries[-1]["id"]]},
-            ]})
-        assert len(data["claims"]) == 1
-        return completed({"verdicts": [verdict(data["claims"][0])]})
+        if len(data["segments"]) > 1:
+            if oversize_status is not None:
+                return httpx.Response(oversize_status, headers={"Retry-After": "300"}, json={
+                    "error": {"message": "Request too large for model on tokens per minute"},
+                })
+            return completed({"entries": [batch_entry(data["segments"][0], "A control group was established.")]})
+        active += 1
+        peak = max(active, peak)
+        await asyncio.sleep(0.01)
+        active -= 1
+        segment, = data["segments"]
+        return completed({"entries": [batch_entry(segment, segment["text"].strip())]})
 
     handlers.append(respond)
     response = summarize(client, auth_headers, notes)
     assert response.status_code == 200, response.text
-    assert [segment["page_number"] for stage, data in calls if stage == "batch" for segment in data["segments"]] == list(range(1, 21))
-    assert sum(stage == "review" for stage, _ in calls) == 2
-    assert [entry["page_numbers"] for entry in response.json()["sections"][0]["entries"]] == [[1], [20]]
+    entry = response.json()["sections"][0]["entries"][0]
+    assert [stage for stage, _ in calls] == ["batch"] * (4 if oversize_status is None else 5) + ["merge"]
+    assert peak == (3 if oversize_status is None else 1)
+    assert entry["page_numbers"] == [1, 4]
+
+
+def test_twenty_pages_fit_one_request(client, auth_headers, notes, groq_summary_mock):
+    calls, handlers = groq_summary_mock
+    long_text = "A later reading study replicated the primary outcome in adult learners. " * 49
+    with TestingSessionLocal() as db:
+        db.add_all(DocumentPage(document_id=UUID(notes), page_number=page, content=long_text) for page in range(5, 21))
+        db.commit()
+    def respond(stage, data):
+        segments = {segment["page_number"]: segment for segment in data["segments"]}
+        return completed({"entries": [
+            batch_entry(segments[1], "A control group was established."),
+            batch_entry(segments[9], "A later reading study replicated the finding."),
+            batch_entry(segments[20], "The replication was documented in adult learners."),
+        ]})
+
+    handlers.append(respond)
+    response = summarize(client, auth_headers, notes)
+    assert response.status_code == 200, response.text
+    assert len(calls) == 1 and calls[0][0] == "batch"
+    assert {segment["page_number"] for segment in calls[0][1]["segments"]} == set(range(1, 21))
+    assert [entry["page_numbers"] for entry in response.json()["sections"][0]["entries"]] == [[1, 9], [20]]
+
+
+def test_short_summary_redrafts_a_page_eleven_only_answer(client, auth_headers, notes, groq_summary_mock):
+    calls, handlers = groq_summary_mock
+    with TestingSessionLocal.begin() as db:
+        db.add_all(DocumentPage(
+            document_id=UUID(notes), page_number=page,
+            content=f"Topic {page} explains a distinct course concept in the notes.",
+        ) for page in range(5, 15))
+
+    def respond(stage, data):
+        assert stage == "batch"
+        segments = {segment["page_number"]: segment for segment in data["segments"]}
+        if len(segments) == 14:
+            return completed({"entries": [batch_entry(segments[11], "A single worked indexing example.")]})
+        page = min(segments)
+        return completed({"entries": [batch_entry(segments[page], f"An overview of topic {page}.")]})
+
+    handlers.append(respond)
+    response = summarize(client, auth_headers, notes)
+    assert response.status_code == 200, response.text
+    assert [stage for stage, _ in calls] == ["batch"] * 4
+    entries = response.json()["sections"][0]["entries"]
+    assert [entry["page_numbers"] for entry in entries] == [[1, 6], [11]]
+    assert "worked indexing example" not in response.json()["sections"][0]["entries"][1]["text"]
+
+
+def test_failed_merge_returns_cited_drafts_without_retry(client, auth_headers, notes, groq_summary_mock, monkeypatch):
+    calls, handlers = groq_summary_mock
+    monkeypatch.setattr(document_summary, "BATCH_BYTES", 155)
+
+    def respond(stage, data):
+        if stage == "merge":
+            return httpx.Response(502)
+        segment, = data["segments"]
+        return completed({"entries": [batch_entry(segment, segment["text"].strip())]})
+
+    handlers.append(respond)
+    response = summarize(client, auth_headers, notes)
+    assert response.status_code == 200, response.text
+    assert [stage for stage, _ in calls] == ["batch"] * 4 + ["merge"]
+    entries = response.json()["sections"][0]["entries"]
+    assert [entry["page_numbers"] for entry in entries] == [[1, 2], [3, 4]]

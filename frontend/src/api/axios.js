@@ -9,14 +9,17 @@ const api = axios.create({
 
 api.interceptors.request.use((config) => {
   const token = tokenStorage.get()
-  if (token) config.headers.Authorization = `Bearer ${token}`
+  if (token && !['/api/auth/login', '/api/auth/register'].includes(config.url)) {
+    config.headers.Authorization = `Bearer ${token}`
+  }
   return config
 })
 
 api.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response?.status === 401 && tokenStorage.get()) {
+    const token = tokenStorage.get()
+    if (error.response?.status === 401 && token && error.config?.headers?.Authorization === `Bearer ${token}`) {
       tokenStorage.clear()
       window.dispatchEvent(new Event('askcampus:unauthorized'))
     }
@@ -25,20 +28,33 @@ api.interceptors.response.use(
 )
 
 export function getErrorMessage(error, fallback = 'Something went wrong. Please try again.') {
-  if (!error.response) return 'Could not reach the server. Check your connection and try again.'
-  const detail = error.response.data?.detail
+  if (!error.response) {
+    if (['ECONNABORTED', 'ETIMEDOUT'].includes(error.code)) return 'This request timed out. Please try again.'
+    return 'Unable to reach the server. Check your connection.'
+  }
+  const { status, data } = error.response
+  if (status === 429) return 'The service is temporarily busy. Please wait a moment and try again.'
+  if (status === 502) return "We couldn't complete this request. Please try again."
+  if (status === 504) return 'This request timed out. Please try again.'
+  if (status === 401) return 'Your session has expired. Please sign in again.'
+  if (status === 403) return 'You do not have permission to access this resource.'
+  if (status === 404) return 'The requested resource could not be found.'
+  if (status >= 500) return fallback
+  const detail = data?.detail
   if (typeof detail === 'string') return serviceMessage(detail, fallback)
   if (Array.isArray(detail)) {
-    const messages = detail.map((item) => typeof item === 'string' ? item : item?.msg).filter(Boolean)
+    const messages = detail.map((item) => typeof item === 'string' ? item : item?.msg)
+      .filter((message) => typeof message === 'string' && message.trim())
     if (messages.length) return serviceMessage(messages.join(' '), fallback)
   }
-  const message = error.response.data?.message || error.response.data?.error
+  const message = data?.message || data?.error
   if (typeof message === 'string' && message.trim()) return serviceMessage(message, fallback)
-  return `${fallback} (HTTP ${error.response.status})`
+  return fallback
 }
 
 export function serviceMessage(message, fallback) {
-  return /\b(groq|ollama|openai|ai)\b|groq_/i.test(message) ? fallback : message
+  return /\b(groq|ollama|openai|ai|traceback)\b|groq_|\bFile ".+", line \d+|<\/?(?:html|body|pre)\b/i.test(message)
+    ? fallback : message
 }
 
 export default api

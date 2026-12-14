@@ -1,3 +1,4 @@
+import asyncio
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -5,9 +6,8 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from app.config import get_settings
 from app.database import get_db
-from app.deps import get_current_user
+from app.deps import get_current_user, get_groq_provider
 from app.models import DocumentPage, User
 from app.routers.documents import _require_owned_document
 from app.routers.projects import get_owned_project
@@ -42,13 +42,14 @@ def _retrieve_passages(db: Session, document_id: UUID, user_id: UUID, search: Se
 async def create_exam_answer(
     document_id: UUID, payload: ExamAnswerRequest, db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    provider: GroqProvider = Depends(get_groq_provider),
 ) -> ExamAnswerResponse:
     search = SearchRequest(query=payload.question, top_k=PASSAGE_COUNT[payload.marks])
     results = await run_in_threadpool(_retrieve_passages, db, document_id, current_user.id, search)
-    settings = get_settings()
-    provider = GroqProvider(settings.groq_api_key.get_secret_value(), settings.groq_model)
     try:
-        return await generate_exam_answer(payload, results, provider)
+        async with asyncio.timeout(90):
+            return await generate_exam_answer(payload, results, provider)
     except LLMProviderError as error:
-        headers = {"Retry-After": str(error.retry_after)} if error.retry_after is not None else None
-        raise HTTPException(status_code=error.status_code, detail=str(error), headers=headers) from None
+        raise HTTPException(status_code=error.status_code, detail=str(error), headers=error.headers) from None
+    except TimeoutError:
+        raise HTTPException(status_code=504, detail="The exam answer request timed out. Try again.") from None

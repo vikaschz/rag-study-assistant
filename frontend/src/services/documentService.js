@@ -42,7 +42,7 @@ export const documentService = {
     const { data } = await api.post(
       `/api/documents/${encodeURIComponent(documentId)}/exam-answer`,
       { question, marks },
-      { signal, timeout: 60_000 },
+      { signal, timeout: 110_000 },
     )
     return data
   },

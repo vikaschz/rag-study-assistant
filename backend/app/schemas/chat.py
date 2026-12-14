@@ -20,7 +20,7 @@ class ChatSource(BaseModel):
     document_id: UUID
     filename: str
     page_number: int
-    similarity: float
+    similarity: float | None
     excerpt: str
 
 

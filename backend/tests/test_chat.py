@@ -1,21 +1,23 @@
 import json
+from uuid import uuid4
 
 import httpx
 import pytest
 from pydantic import SecretStr
 
 from app.config import get_settings
+from app.routers import chat as chat_router
+from app.schemas.search import SearchResult
 from app.services.rag import INSUFFICIENT_ANSWER
 from test_document_extraction import make_pdf, make_project, upload
 
 
 @pytest.fixture(autouse=True)
-def mock_groq(monkeypatch):
+def mock_groq(monkeypatch, groq_transport):
     settings = get_settings()
     monkeypatch.setattr(settings, "groq_api_key", SecretStr("test-groq-key"))
     monkeypatch.setattr(settings, "groq_model", "test-groq-model")
 
-    async_client = httpx.AsyncClient
     requests = []
     handlers = []
 
@@ -24,10 +26,7 @@ def mock_groq(monkeypatch):
         assert handlers, "Unexpected Groq request"
         return handlers[-1](request)
 
-    def make_client(**kwargs):
-        return async_client(transport=httpx.MockTransport(respond), **kwargs)
-
-    monkeypatch.setattr(httpx, "AsyncClient", make_client)
+    groq_transport["respond"] = respond
     return requests, handlers
 
 
@@ -102,6 +101,59 @@ def test_chat_rejects_invalid_questions(client, auth_headers, indexed_project, m
     assert not mock_groq[0]
 
 
+def test_chat_keeps_markdown_blocks_intact_before_citations(client, auth_headers, indexed_project, mock_groq):
+    statements = [
+        {"text": "## Example\n\n```sql\nSELECT species FROM plants;\n```", "source_ids": ["S1"]},
+        {"text": "## Comparison\n\n| Topic | Finding |\n|---|---|\n| Chlorophyll | Captures light |", "source_ids": ["S1"]},
+    ]
+    mock_groq[1].append(lambda _: completion(statements))
+
+    response = ask(client, auth_headers, indexed_project[0])
+
+    assert response.status_code == 200
+    assert response.json()["answer"] == "\n\n".join(item["text"] + "\n\n[S1]" for item in statements)
+    assert response.json()["cited_source_ids"] == ["S1"]
+
+
+def test_join_explanation_includes_evidence_beyond_top_chunk(client, auth_headers, mock_groq, monkeypatch):
+    project_id = make_project(client, auth_headers)["id"]
+    sample_rows = "DEPARTMENT: Computer Science, Civil\nSTUDENT: Asha Rao, Computer Science"
+    top_chunk = "INNER JOIN, LEFT OUTER JOIN, RIGHT OUTER JOIN."
+    remaining_text = "FULL OUTER JOIN keeps unmatched rows from both tables."
+    response = upload(client, project_id, auth_headers, "joins.pdf", make_pdf([
+        sample_rows, f"6.1 JOIN Operations\n{top_chunk}\n{remaining_text}", "Relational databases.",
+    ]))
+    assert response.status_code == 201
+    top_hit = SearchResult(
+        chunk_id=uuid4(), document_id=response.json()["id"], document_name="joins.pdf",
+        page_number=2, chunk_text=top_chunk, similarity_score=0.9,
+    )
+    higher_scoring_hit = top_hit.model_copy(update={
+        "chunk_id": uuid4(), "page_number": 3, "chunk_text": "Relational databases.", "similarity_score": 0.95,
+    })
+    monkeypatch.setattr(chat_router, "retrieve_project_results", lambda *_: [higher_scoring_hit, top_hit])
+
+    def respond(request):
+        system, user = json.loads(request.content)["messages"]
+        assert "every requested type" in system["content"]
+        assert "a fenced SQL example and its result" in system["content"]
+        first, _, third = json.loads(user["content"])["passages"]
+        assert first["source_id"] == "S1" and remaining_text in first["text"]
+        assert third["source_id"] == "S3" and sample_rows in third["text"]
+        return completion([
+            {"text": f"## {join}\n\nUses the sample tables.", "source_ids": ["S1", "S3"]}
+            for join in ["INNER JOIN", "LEFT OUTER JOIN", "RIGHT OUTER JOIN", "FULL OUTER JOIN"]
+        ])
+
+    mock_groq[1].append(respond)
+    response = ask(client, auth_headers, project_id, "Explain types of Join Operations.")
+    assert response.status_code == 200
+    data = response.json()
+    assert "## FULL OUTER JOIN" in data["answer"]
+    assert data["cited_source_ids"] == ["S1", "S3"]
+    assert [(item["page_number"], item["similarity"]) for item in data["sources"]] == [(2, 0.9), (3, 0.95), (1, None)]
+
+
 def test_chat_without_indexed_documents_skips_groq(client, auth_headers, mock_groq):
     project_id = make_project(client, auth_headers)["id"]
     response = ask(client, auth_headers, project_id)
@@ -169,7 +221,7 @@ def test_chat_handles_groq_http_errors(
     assert response.status_code == expected_status
     assert message in response.json()["detail"]
     assert "private upstream body" not in response.text and "test-groq-key" not in response.text
-    assert len(mock_groq[0]) == 1
+    assert len(mock_groq[0]) == (3 if upstream_status in (429, 500) else 1)
 
 
 @pytest.mark.parametrize(("error_class", "status", "message"), [
@@ -200,14 +252,41 @@ def test_chat_rejects_unvalidated_citations(client, auth_headers, indexed_projec
 
     response = ask(client, auth_headers, indexed_project[0])
 
-    assert response.status_code == 502
-    assert "S99" not in response.text
-    assert "sources" not in response.json()
+    assert "S99" not in response.json().get("answer", "")
+    if not statement["source_ids"]:
+        assert response.status_code == 502
+        assert len(mock_groq[0]) == 1
+    else:
+        assert response.status_code == 200
+        assert response.json()["answer"] == INSUFFICIENT_ANSWER
+        assert response.json()["cited_source_ids"] == []
+        assert len(mock_groq[0]) == 2
 
 
 def test_chat_rejects_truncated_completion(client, auth_headers, indexed_project, mock_groq):
     mock_groq[1].append(lambda _: completion([], finish_reason="length"))
     assert ask(client, auth_headers, indexed_project[0]).status_code == 502
+
+
+@pytest.mark.parametrize("repair_succeeds", [True, False])
+def test_chat_repairs_citations_or_keeps_independently_supported_statements(
+    client, auth_headers, indexed_project, mock_groq, repair_succeeds,
+):
+    valid = {"text": "Plants use chlorophyll to capture light.", "source_ids": ["S1"]}
+    invalid = {"text": "This claim relies on invented evidence.", "source_ids": ["S1", "S99"]}
+
+    def respond(request):
+        repair = len(mock_groq[0]) == 2
+        if repair:
+            assert "Re-draft" in json.loads(request.content)["messages"][0]["content"]
+        return completion([valid] if repair and repair_succeeds else [valid, invalid])
+
+    mock_groq[1].append(respond)
+    response = ask(client, auth_headers, indexed_project[0])
+    assert response.status_code == 200
+    assert response.json()["answer"] == valid["text"] + " [S1]"
+    assert response.json()["cited_source_ids"] == ["S1"]
+    assert len(mock_groq[0]) == 2
 
 
 def test_chat_reports_missing_key(client, auth_headers, indexed_project, mock_groq, monkeypatch):

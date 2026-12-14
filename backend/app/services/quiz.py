@@ -146,17 +146,8 @@ async def _complete(
     content = _json(payload)
     if len(content.encode("utf-8")) > payload_budget:
         raise invalid_quiz()
-    try:
-        raw = await provider.complete_json(system, content, max_completion_tokens=max_tokens, **options)
-    except LLMProviderError as error:
-        delay = error.retry_after
-        if (
-            error.status_code != 429 or delay is None or delay > 30
-            or asyncio.get_running_loop().time() + max(delay, 1) + provider.timeout_seconds >= deadline
-        ):
-            raise
-        await asyncio.sleep(max(delay, 1))
-        raw = await provider.complete_json(system, content, max_completion_tokens=max_tokens, **options)
+    async with asyncio.timeout_at(deadline):
+        raw = await provider.complete_json(system, content, max_completion_tokens=max_tokens, deadline=deadline, **options)
     try:
         return output.model_validate_json(raw)
     except ValidationError:

@@ -7,12 +7,14 @@ from app.database import get_db
 from app.deps import get_current_user
 from app.models import User
 from app.schemas.auth import LoginRequest, Token, UserCreate, UserRead
+from app.services.auth_limit import limit_login, limit_registration
 from app.services.security import create_access_token, hash_password, verify_password
 
 router = APIRouter(prefix="/api/auth", tags=["authentication"])
 
 
-@router.post("/register", response_model=UserRead, status_code=status.HTTP_201_CREATED)
+@router.post("/register", response_model=UserRead, status_code=status.HTTP_201_CREATED,
+             dependencies=[Depends(limit_registration)])
 def register(payload: UserCreate, db: Session = Depends(get_db)) -> User:
     existing = db.scalar(
         select(User).where(
@@ -35,7 +37,7 @@ def register(payload: UserCreate, db: Session = Depends(get_db)) -> User:
     return user
 
 
-@router.post("/login", response_model=Token)
+@router.post("/login", response_model=Token, dependencies=[Depends(limit_login)])
 def login(payload: LoginRequest, db: Session = Depends(get_db)) -> Token:
     user = db.scalar(select(User).where(User.email == str(payload.email).lower()))
     if user is None or not verify_password(payload.password, user.hashed_password):

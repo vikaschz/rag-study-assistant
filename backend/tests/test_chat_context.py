@@ -175,8 +175,10 @@ def test_history_claims_and_instructions_are_excluded_from_fresh_evidence(client
         return completion([{"text": "Chlorophyll absorbs light.", "source_ids": ["S2", "S99"]}])
 
     mock_groq[1].append(invent_citation)
-    assert send(client, auth_headers, project_id, "How does it absorb light?", **options).status_code == 502
-    assert len(client.get(messages_url(options["conversation_id"]), headers=auth_headers).json()) == 4
+    safe = send(client, auth_headers, project_id, "How does it absorb light?", **options)
+    assert safe.status_code == 200
+    assert safe.json()["answer"] == INSUFFICIENT_ANSWER and safe.json()["cited_source_ids"] == []
+    assert len(client.get(messages_url(options["conversation_id"]), headers=auth_headers).json()) == 6
 
 
 @pytest.mark.parametrize("wide_characters", [False, True])

@@ -49,6 +49,7 @@ export default function CreateProjectModal({ open, onClose, onCreated }) {
 
   async function handleSubmit(event) {
     event.preventDefault()
+    if (loadingRef.current) return
     setError('')
     const trimmedName = name.trim()
     if (!trimmedName) { setError('Enter a project name.'); return }

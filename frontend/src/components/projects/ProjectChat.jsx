@@ -7,6 +7,7 @@ import { useWorkspace } from '../../context/WorkspaceContext.jsx'
 import ConfirmationDialog from '../common/ConfirmationDialog.jsx'
 import { ErrorMessage } from '../common/Feedback.jsx'
 import LoadingSpinner from '../common/LoadingSpinner.jsx'
+import ChatAnswerMarkdown from './ChatAnswerMarkdown.jsx'
 
 function AnswerMessage({ message, onPassages, onOpenPage }) {
   const [copyStatus, setCopyStatus] = useState('')
@@ -25,16 +26,14 @@ function AnswerMessage({ message, onPassages, onOpenPage }) {
   }
 
   return (
-    <article className="flex gap-2.5">
+    <article data-chat-answer className="flex gap-2.5">
       <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-brand-100 text-brand-700"><BookOpen size={16} aria-hidden="true" /></span>
       <div className="min-w-0 flex-1">
         <p className="mb-1 text-sm font-semibold text-ink">AskCampus</p>
-        <p className="whitespace-pre-wrap break-words text-sm leading-7 text-ink">
-          {message.content.split(/(\[S\d+\])/g).map((part, index) => {
-            const source = index % 2 === 1 ? sources.get(part.slice(1, -1)) : null
-            return source ? <button type="button" key={index} title={source.filename} aria-label={`Open ${source.filename}, page ${source.page_number}`} className="citation align-baseline hover:underline" onClick={() => { onPassages(message); onOpenPage(source) }}>p. {source.page_number}</button> : part
-          })}
-        </p>
+        <ChatAnswerMarkdown content={message.content} sources={sources} openSource={(source) => {
+          onPassages(message)
+          onOpenPage(source)
+        }} />
         <div className="mt-2 flex flex-wrap items-center gap-3 text-xs font-medium text-muted">
           <button type="button" className="inline-flex items-center gap-1.5 rounded py-1 hover:text-brand-800" onClick={copy}><Copy size={14} /> Copy</button>
           {sources.size > 0 && <a href="#passages" className="inline-flex items-center gap-1.5 rounded py-1 hover:text-brand-800" onClick={() => onPassages(message)}><FileSearch size={14} /> View passages</a>}
@@ -66,7 +65,13 @@ function ConversationChat({ projectId, conversationId, onSaved, onSending, onPas
 
   useEffect(() => {
     const area = scrollArea.current
-    if (area) area.scrollTop = area.scrollHeight
+    if (!area) return
+    const answer = area.querySelector('li:last-child [data-chat-answer]')
+    if (!pendingQuestion && answer && answer.offsetHeight > area.clientHeight) {
+      area.scrollTop += answer.getBoundingClientRect().top - area.getBoundingClientRect().top
+    } else {
+      area.scrollTop = area.scrollHeight
+    }
   }, [messages, pendingQuestion])
 
   useEffect(() => () => {

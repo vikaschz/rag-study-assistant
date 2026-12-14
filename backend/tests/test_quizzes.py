@@ -60,13 +60,12 @@ def completed(body, finish="stop"):
 
 
 @pytest.fixture
-def groq(monkeypatch):
+def groq(monkeypatch, groq_transport):
     settings = get_settings()
     monkeypatch.setattr(settings, "groq_api_key", SecretStr("synthetic-test-key"))
     monkeypatch.setattr(settings, "groq_model", "openai/gpt-oss-120b")
     requests = []
     handlers = []
-    client_class = httpx.AsyncClient
 
     def respond(request):
         assert str(request.url) == "https://api.groq.com/openai/v1/chat/completions"
@@ -98,7 +97,7 @@ def groq(monkeypatch):
             ]}
         return handlers[-1](payload, output) if handlers else completed(output)
 
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client_class(transport=httpx.MockTransport(respond), **kwargs))
+    groq_transport["respond"] = respond
     return requests, handlers
 
 

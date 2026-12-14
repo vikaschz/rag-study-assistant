@@ -1,12 +1,12 @@
 import json
-import re
 
 from pydantic import ValidationError
 
 from app.schemas.chat import ChatSource
-from app.schemas.exam_answer import ExamAnswerRequest, ExamAnswerResponse, ExamDraft
+from app.schemas.exam_answer import ExamAnswerRequest, ExamAnswerResponse, ExamDraft, ExamSection
 from app.schemas.search import SearchResult
 from app.services.llm_provider import GroqProvider, LLMProviderError
+from app.services.rag import REPAIR_INSTRUCTION, grounded_units
 
 INSUFFICIENT = "The selected document does not contain enough information to answer this question."
 MARKS_GUIDANCE = {
@@ -52,24 +52,24 @@ async def generate_exam_answer(
         context = {"question": request.question, "marks": request.marks, "passages": [
             {"source_id": key, "text": source.excerpt} for key, source in sources.items()
         ]}
-        raw = await provider.complete_json(
-            prompt, json.dumps(context, ensure_ascii=False), max_completion_tokens=MAX_OUTPUT_TOKENS[request.marks],
-            **options,
-        )
-        try:
-            sections = ExamDraft.model_validate_json(raw).sections
-        except ValidationError:
-            raise LLMProviderError(502, "Groq returned an invalid exam answer. Try again.") from None
+        async def generate(repair: bool) -> list[ExamSection]:
+            instructions = prompt + REPAIR_INSTRUCTION if repair else prompt
+            raw = await provider.complete_json(
+                instructions, json.dumps(context, ensure_ascii=False), max_completion_tokens=MAX_OUTPUT_TOKENS[request.marks],
+                retry=not repair, **options,
+            )
+            try:
+                return ExamDraft.model_validate_json(raw).sections
+            except ValidationError:
+                raise LLMProviderError(502, "Groq returned an invalid exam answer. Try again.") from None
+
+        sections = await grounded_units(generate, sources.keys(), lambda unit: f"{unit.heading}\n{unit.text}")
 
     parts = []
     cited = {}
     for section in sections:
         section.source_ids = list(dict.fromkeys(section.source_ids))
         section.heading = section.heading.strip()
-        if not sources.keys() >= set(section.source_ids) or re.search(
-            r"\[\s*(?:S\s*\d|pages?\b|p\.?\s*\d)", f"{section.heading}\n{section.text}", re.IGNORECASE,
-        ):
-            raise LLMProviderError(502, "Groq returned invalid source citations. Try again.")
         cited.update({key: sources[key] for key in section.source_ids})
         text = f"{section.heading}\n{section.text}" if section.heading else section.text
         parts.append(f"{text} {' '.join(f'[{key}]' for key in section.source_ids)}")

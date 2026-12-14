@@ -23,6 +23,7 @@ export default function Register() {
 
   async function handleSubmit(event) {
     event.preventDefault()
+    if (busy) return
     setError('')
     const cleanUsername = username.trim()
     if (cleanUsername.length < 3 || cleanUsername.length > 50 || !/^[A-Za-z0-9_.-]+$/.test(cleanUsername)) {

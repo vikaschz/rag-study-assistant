@@ -30,13 +30,12 @@ def ask(client, headers, document_id, question="Explain how chlorophyll helps ph
 
 
 @pytest.fixture
-def groq(monkeypatch):
+def groq(monkeypatch, groq_transport):
     settings = get_settings()
     monkeypatch.setattr(settings, "groq_api_key", SecretStr("synthetic-test-key"))
     monkeypatch.setattr(settings, "groq_model", "openai/gpt-oss-120b")
     requests = []
     responses = []
-    outbound = httpx.AsyncClient
 
     def respond(request):
         assert request.url.host == "api.groq.com"
@@ -48,7 +47,7 @@ def groq(monkeypatch):
                      "source_ids": [source["source_id"]]}]
         return responses[-1](sections) if responses else completion(sections)
 
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: outbound(transport=httpx.MockTransport(respond), **kwargs))
+    groq_transport["respond"] = respond
     return requests, responses
 
 
@@ -114,7 +113,7 @@ def test_empty_document_is_rejected_before_generation(client, auth_headers, groq
 
 
 @pytest.mark.parametrize(("failure", "expected"), [
-    ("citation", 502), ("inline_citation", 502), ("missing_citation", 502), ("malformed", 502),
+    ("citation", 200), ("inline_citation", 200), ("missing_citation", 502), ("malformed", 502),
     ("truncated", 502), ("timeout", 504), ("rate_limit", 429),
 ])
 def test_invalid_provider_response_never_returns_a_partial_answer(
@@ -132,13 +131,19 @@ def test_invalid_provider_response_never_returns_a_partial_answer(
         if failure == "timeout":
             raise httpx.ReadTimeout("private upstream detail")
         if failure == "rate_limit":
-            return httpx.Response(429, headers={"Retry-After": "12"})
+            return httpx.Response(429, headers={"Retry-After": "90"})
         return completion(sections, finish="length" if failure == "truncated" else "stop")
 
     groq[1].append(respond)
     response = ask(client, auth_headers, exam_document)
     assert response.status_code == expected
-    assert "answer" not in response.json() and "private upstream detail" not in response.text
-    assert len(groq[0]) == 1
+    assert "private upstream detail" not in response.text
+    if expected == 200:
+        assert response.json()["status"] == "insufficient_content"
+        assert response.json()["sections"] == response.json()["sources"] == []
+        assert len(groq[0]) == 2
+    else:
+        assert "answer" not in response.json()
+        assert len(groq[0]) == 1
     if failure == "rate_limit":
-        assert response.headers["Retry-After"] == "12"
+        assert response.headers["Retry-After"] == "90"
