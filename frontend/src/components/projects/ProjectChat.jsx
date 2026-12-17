@@ -1,3 +1,4 @@
+import { label } from '../sourceLabel.js'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowUp, BookOpen, Copy, FileSearch, MessageCircle, Plus, Trash2 } from 'lucide-react'
 import { useSearchParams } from 'react-router-dom'
@@ -9,7 +10,7 @@ import { ErrorMessage } from '../common/Feedback.jsx'
 import LoadingSpinner from '../common/LoadingSpinner.jsx'
 import ChatAnswerMarkdown from './ChatAnswerMarkdown.jsx'
 
-function AnswerMessage({ message, onPassages, onOpenPage }) {
+function AnswerMessage({ multiple, message, onPassages, onOpenPage }) {
   const [copyStatus, setCopyStatus] = useState('')
   const sources = new Map(message.sources.map((source) => [source.source_id, source]))
 
@@ -17,7 +18,7 @@ function AnswerMessage({ message, onPassages, onOpenPage }) {
     try {
       await navigator.clipboard.writeText(message.content.replace(/\[(S\d+)\]/g, (token, id) => {
         const source = sources.get(id)
-        return source ? `[${source.filename}, p. ${source.page_number}]` : token
+        return source ? `[${source.filename}, ${label(source, true)}]` : token
       }))
       setCopyStatus('Copied')
     } catch {
@@ -30,8 +31,8 @@ function AnswerMessage({ message, onPassages, onOpenPage }) {
       <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-brand-100 text-brand-700"><BookOpen size={16} aria-hidden="true" /></span>
       <div className="min-w-0 flex-1">
         <p className="mb-1 text-sm font-semibold text-ink">AskCampus</p>
-        <ChatAnswerMarkdown content={message.content} sources={sources} openSource={(source) => {
-          onPassages(message)
+        <ChatAnswerMarkdown multiple={multiple} content={message.content} sources={sources} openSource={(source) => {
+          onPassages({ ...message, selected: source.source_id })
           onOpenPage(source)
         }} />
         <div className="mt-2 flex flex-wrap items-center gap-3 text-xs font-medium text-muted">
@@ -44,13 +45,14 @@ function AnswerMessage({ message, onPassages, onOpenPage }) {
   )
 }
 
-function ConversationChat({ projectId, conversationId, onSaved, onSending, onPassages, onOpenPage }) {
+function ConversationChat({ selectedDocuments, multiple, projectId, conversationId, onSaved, onSending, onPassages, onOpenPage }) {
   const [question, setQuestion] = useState('')
   const [messages, setMessages] = useState([])
   const [historyLoading, setHistoryLoading] = useState(Boolean(conversationId))
   const [historyError, setHistoryError] = useState('')
   const [historyRevision, setHistoryRevision] = useState(0)
   const [sendError, setSendError] = useState('')
+  const [stage, setStage] = useState("")
   const [pendingQuestion, setPendingQuestion] = useState('')
   const activeRequest = useRef(null)
   const retry = useRef(null)
@@ -99,14 +101,17 @@ function ConversationChat({ projectId, conversationId, onSaved, onSending, onPas
   async function handleSubmit(event) {
     event.preventDefault()
     const submittedQuestion = question.trim()
-    if (activeRequest.current || historyLoading || historyError || !submittedQuestion) return
+    if (activeRequest.current || historyLoading || historyError || !selectedDocuments.length || !submittedQuestion) return
 
-    const requestId = retry.current?.question === submittedQuestion ? retry.current.id : crypto.randomUUID()
-    retry.current = { question: submittedQuestion, id: requestId }
+    const documentIds = selectedDocuments.map((item) => item.id)
+    const scope = documentIds.join(',')
+    const requestId = retry.current?.question === submittedQuestion && retry.current.scope === scope ? retry.current.id : crypto.randomUUID()
+    retry.current = { question: submittedQuestion, scope, id: requestId }
     const controller = new AbortController()
     activeRequest.current = controller
     setQuestion('')
     setSendError('')
+    setStage("Finding relevant passages")
     setPendingQuestion(submittedQuestion)
     onSending(true)
 
@@ -115,7 +120,8 @@ function ConversationChat({ projectId, conversationId, onSaved, onSending, onPas
         question: submittedQuestion,
         conversation_id: conversationId,
         request_id: requestId,
-      }, controller.signal)
+        document_ids: documentIds,
+      }, controller.signal, setStage)
       if (controller.signal.aborted) return
       retry.current = null
       if (conversationId === response.conversation_id) {
@@ -129,7 +135,7 @@ function ConversationChat({ projectId, conversationId, onSaved, onSending, onPas
         setSendError(getErrorMessage(error, 'Could not answer this question.'))
       }
     } finally {
-      activeRequest.current = null
+      if (activeRequest.current === controller) activeRequest.current = null
       if (!controller.signal.aborted) {
         setPendingQuestion('')
         onSending(false)
@@ -152,7 +158,7 @@ function ConversationChat({ projectId, conversationId, onSaved, onSending, onPas
           {messages.map((message) => (
             <li key={message.id}>
               {message.role === 'user' ? <UserMessage content={message.content} /> : (
-                <AnswerMessage message={message} onPassages={onPassages} onOpenPage={onOpenPage} />
+                <AnswerMessage multiple={multiple} message={message} onPassages={onPassages} onOpenPage={onOpenPage} />
               )}
             </li>
           ))}
@@ -168,7 +174,15 @@ function ConversationChat({ projectId, conversationId, onSaved, onSending, onPas
           </button>
         </div>
       )}
-      {pendingQuestion && <LoadingSpinner label="Reading passages and generating an answer" />}
+      {pendingQuestion && <div className="flex items-center justify-center gap-3">
+        <LoadingSpinner label={stage} />
+        <button type="button" className="secondary-button" onClick={() => {
+          activeRequest.current?.abort()
+          setQuestion(pendingQuestion)
+          setPendingQuestion('')
+          onSending(false)
+        }}>Cancel</button>
+      </div>}
       {sendError && <div className="mt-3"><ErrorMessage>{sendError}</ErrorMessage></div>}
       </div>
       <form className="border-t border-line bg-canvas/60 p-3 sm:p-4" onSubmit={handleSubmit}>
@@ -184,11 +198,13 @@ function ConversationChat({ projectId, conversationId, onSaved, onSending, onPas
           placeholder={messages.length ? "Ask a follow-up question…" : "Ask about your documents…"}
           className="min-w-0 flex-1 rounded-lg bg-transparent px-2.5 py-2 text-sm text-ink outline-none placeholder:text-muted"
         />
-        <button type="submit" className="primary-button p-2.5" aria-label="Send question" disabled={historyLoading || Boolean(historyError || pendingQuestion) || !question.trim()}>
+        <button type="submit" className="primary-button p-2.5" aria-label="Send question" disabled={!selectedDocuments.length || historyLoading || Boolean(historyError || pendingQuestion) || !question.trim()}>
           <ArrowUp size={18} aria-hidden="true" />
         </button>
         </div>
-        <p className="mt-2 text-xs text-muted">Q&A searches all indexed documents in this project.</p>
+        <p className="mt-2 break-words text-xs text-muted">{selectedDocuments.length
+          ? 'Searching ' + selectedDocuments.map((item) => item.original_filename).join(', ')
+          : 'Select a document in Sources to ask a question.'}</p>
       </form>
     </div>
   )
@@ -203,7 +219,7 @@ function UserMessage({ content }) {
   )
 }
 
-export default function ProjectChat({ projectId, onPassages, onOpenPage }) {
+export default function ProjectChat({ selectedDocuments, multiple, projectId, onPassages, onOpenPage }) {
   const { refreshProject } = useWorkspace()
   const [params, setParams] = useSearchParams()
   const [conversations, setConversations] = useState(null)
@@ -327,7 +343,7 @@ export default function ProjectChat({ projectId, onPassages, onOpenPage }) {
         </div>
       </details>
         {(!listLoading || selection) ? (
-          <ConversationChat
+          <ConversationChat selectedDocuments={selectedDocuments} multiple={multiple}
             key={conversationId || `new-${draftRevision}`}
             projectId={projectId}
             conversationId={conversationId}

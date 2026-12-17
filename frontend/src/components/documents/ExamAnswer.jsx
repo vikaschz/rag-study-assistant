@@ -1,7 +1,9 @@
+import { label } from '../sourceLabel.js'
 import { useEffect, useRef, useState } from 'react'
 import { getErrorMessage } from '../../api/axios.js'
 import { documentService } from '../../services/documentService.js'
 import { ErrorMessage } from '../common/Feedback.jsx'
+import ChatAnswerMarkdown from '../projects/ChatAnswerMarkdown.jsx'
 import LoadingSpinner from '../common/LoadingSpinner.jsx'
 
 function WrittenAnswer({ result }) {
@@ -12,12 +14,12 @@ function WrittenAnswer({ result }) {
       {result.sections.map((section, index) => (
         <section key={index} className="space-y-1 break-words">
           {section.heading && <h5 className="font-semibold">{section.heading}</h5>}
-          <p className="whitespace-pre-wrap">{section.text}</p>
+          <ChatAnswerMarkdown content={section.text} />
           {section.source_ids.map((id) => {
             const source = sources.get(id)
             return (
               <details key={id} className="text-muted">
-                <summary className="cursor-pointer rounded text-xs font-semibold text-brand-800">{source.filename} · Page {source.page_number}</summary>
+                <summary className="cursor-pointer rounded text-xs font-semibold text-brand-800">{source.filename} · {label(source)}</summary>
                 <p className="pl-4 whitespace-pre-wrap">{source.excerpt}</p>
               </details>
             )
@@ -32,6 +34,7 @@ export default function ExamAnswer({ document, marks, onMarksChange }) {
   const [question, setQuestion] = useState('')
   const [result, setResult] = useState(null)
   const [error, setError] = useState('')
+  const [stage, setStage] = useState('')
   const [loading, setLoading] = useState(false)
   const request = useRef(null)
   useEffect(() => {
@@ -49,11 +52,12 @@ export default function ExamAnswer({ document, marks, onMarksChange }) {
     if (!question.trim() || request.current) return
     const controller = new AbortController()
     request.current = controller
+    setStage('Finding supporting passages')
     setLoading(true)
     setError('')
     setResult(null)
     try {
-      const response = await documentService.generateExamAnswer(document.id, question.trim(), marks, controller.signal)
+      const response = await documentService.generateExamAnswer(document.id, question.trim(), marks, controller.signal, setStage)
       if (!controller.signal.aborted) setResult(response)
     } catch (failure) {
       if (!controller.signal.aborted) {
@@ -87,9 +91,10 @@ export default function ExamAnswer({ document, marks, onMarksChange }) {
             {[2, 5, 10].map((value) => <option key={value}>{value}</option>)}
           </select>
           <button className="primary-button" type="submit" disabled={loading || !question.trim()}>Generate answer</button>
+          {loading && <button className="secondary-button" type="button" onClick={() => request.current?.abort()}>Cancel</button>}
         </div>
       </form>
-      {loading && <LoadingSpinner label="Generating exam answer" />}
+      {loading && <LoadingSpinner label={stage} />}
       {error && <ErrorMessage>{error}</ErrorMessage>}
       {result?.status === 'insufficient_content' && <p role="status" className="text-sm text-muted">{result.answer}</p>}
       {result?.status === 'completed' && <WrittenAnswer result={result} />}

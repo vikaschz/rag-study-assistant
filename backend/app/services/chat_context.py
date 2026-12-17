@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError
 
 from app.schemas.chat import ChatHistoryMessage
-from app.services.llm_provider import GroqProvider, LLMProviderError
+from app.services.llm_provider import LLMHTTPProvider, LLMProviderError
 
 CLARIFICATION_ANSWER = "Could you clarify which topic or concept you mean?"
 HISTORY_PROMPT_BYTES = 6 * 1024
@@ -57,7 +57,7 @@ def may_need_context(question: str) -> bool:
 
 
 async def resolve_question(
-    question: str, history: list[ChatHistoryMessage], provider: GroqProvider,
+    question: str, history: list[ChatHistoryMessage], provider: LLMHTTPProvider,
 ) -> str | None:
     if not history:
         return None
@@ -70,12 +70,12 @@ async def resolve_question(
     try:
         decision = ContextDecision.model_validate_json(completion)
     except ValidationError:
-        raise LLMProviderError(502, "Groq returned an invalid follow-up interpretation.") from None
+        raise LLMProviderError(502, "The provider returned an invalid follow-up interpretation.") from None
 
     if decision.kind == "ambiguous":
         return None
     if decision.kind == "standalone":
         return question
     if decision.query is None:
-        raise LLMProviderError(502, "Groq returned an invalid follow-up interpretation.")
+        raise LLMProviderError(502, "The provider returned an invalid follow-up interpretation.")
     return decision.query

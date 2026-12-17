@@ -8,6 +8,8 @@ SummaryFormat = Literal["short", "detailed", "key_points"]
 
 class SummaryRequest(BaseModel):
     format: SummaryFormat
+    # Opt in to receiving one validated source group per request.
+    start_segment: int | None = Field(default=None, ge=0, strict=True)
 
 
 class SummaryEntry(BaseModel):
@@ -24,9 +26,11 @@ class SummaryResponse(BaseModel):
     document_id: UUID
     filename: str
     format: SummaryFormat
-    status: Literal["completed", "insufficient_content"]
+    status: Literal["completed", "insufficient_content", "partial"]
+    next_segment: int | None = None
+    total_segments: int | None = None
     sections: list[SummarySection]
-    provider: Literal["groq", "gemini"] = "groq"
+    provider: Literal["groq", "gemini", "ollama"] = "groq"
     model: str
 
 

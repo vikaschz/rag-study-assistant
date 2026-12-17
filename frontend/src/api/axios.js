@@ -33,6 +33,14 @@ export function getErrorMessage(error, fallback = 'Something went wrong. Please 
     return 'Unable to reach the server. Check your connection.'
   }
   const { status, data } = error.response
+  const detail = data?.detail
+  if ([429, 502, 503, 504].includes(status) && typeof detail === 'string' &&
+      /^(Groq|Gemini|Ollama|The provider|Could not reach |The configured |Check the installed |Set OLLAMA_MODEL|A document summary|A quiz is already|Too many recent quizzes)/.test(detail)) {
+    const delay = Number(error.response.headers?.['retry-after'])
+    if (!(delay > 0)) return detail
+    const wait = delay >= 60 ? Math.ceil(delay / 60) + ' min' : delay + ' sec'
+    return detail + ' Retry in ' + wait + '.'
+  }
   if (status === 429) return 'The service is temporarily busy. Please wait a moment and try again.'
   if (status === 502) return "We couldn't complete this request. Please try again."
   if (status === 504) return 'This request timed out. Please try again.'
@@ -40,7 +48,6 @@ export function getErrorMessage(error, fallback = 'Something went wrong. Please 
   if (status === 403) return 'You do not have permission to access this resource.'
   if (status === 404) return 'The requested resource could not be found.'
   if (status >= 500) return fallback
-  const detail = data?.detail
   if (typeof detail === 'string') return serviceMessage(detail, fallback)
   if (Array.isArray(detail)) {
     const messages = detail.map((item) => typeof item === 'string' ? item : item?.msg)

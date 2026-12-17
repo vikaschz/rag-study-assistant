@@ -11,7 +11,8 @@ from starlette.concurrency import run_in_threadpool
 
 from app.config import get_settings
 from app.database import get_db
-from app.deps import get_current_user, get_groq_provider
+from app.services.progress import track_generation
+from app.deps import get_current_user, select_provider
 from app.models import Document, DocumentChunk, DocumentPage, Project, User
 from app.routers.projects import get_owned_project
 from app.schemas.document import DocumentPageRead, DocumentPagesRead, DocumentRead
@@ -20,14 +21,14 @@ from app.services import document_storage
 from app.services.document_index import IndexingError, commit_index, index_document
 from app.services.document_extractor import ExtractionError, extract_document
 from app.services.document_storage import DocumentFileError
-from app.services.document_summary import MAX_DOCUMENT_CHARS, SUMMARY_TIMEOUT, summarize_document, summary_too_large
-from app.services.gemini_provider import GeminiProvider
-from app.services.llm_provider import GroqProvider, LLMProviderError
+from app.services.document_summary import MAX_DOCUMENT_CHARS, SUMMARY_TIMEOUT, detailed_step, summarize_document, summary_too_large
+from app.services.llm_provider import LLMProviderError
 from app.services.vector_store import VectorStore, get_vector_store
 
 router = APIRouter(tags=["documents"])
 logger = logging.getLogger(__name__)
 summary_slot = asyncio.Lock()
+SUMMARY_TASKS = {"short": "short_summary", "key_points": "key_points_summary", "detailed": "detailed_summary"}
 
 
 @router.post(
@@ -252,29 +253,33 @@ async def _wait_for_disconnect(request: Request) -> None:
         await asyncio.sleep(0.1)
 
 
-@router.post("/api/documents/{document_id}/summary", response_model=SummaryResponse)
+@router.post("/api/documents/{document_id}/summary", dependencies=[Depends(track_generation)], response_model=SummaryResponse)
 async def create_document_summary(
     document_id: uuid.UUID, payload: SummaryRequest, request: Request,
     db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
-    provider: GroqProvider = Depends(get_groq_provider),
 ) -> SummaryResponse:
     deadline = asyncio.get_running_loop().time() + SUMMARY_TIMEOUT
     user_id = current_user.id
 
     async def generate() -> SummaryResponse:
         filename, pages = await run_in_threadpool(_load_summary_source, db, document_id, user_id)
-        settings = get_settings()
-        gemini_key = settings.gemini_api_key.get_secret_value().strip()
-        summary_provider = provider
-        if payload.format == "short" and gemini_key:
-            summary_provider = GeminiProvider(gemini_key, settings.gemini_model, request.state.groq_client)
+        summary_provider = select_provider(request, SUMMARY_TASKS[payload.format])
         if summary_slot.locked():
             raise LLMProviderError(429, "A document summary is already running. Try again when it finishes.")
+        next_segment = total = None
         async with summary_slot:
-            sections = await summarize_document(pages, payload.format, summary_provider, deadline)
+            if payload.start_segment is not None:
+                if payload.format != "detailed":
+                    raise LLMProviderError(422, "Only detailed notes support continuation.")
+                sections, next_segment, total = await detailed_step(
+                    pages, payload.start_segment, summary_provider, deadline,
+                )
+            else:
+                sections = await summarize_document(pages, payload.format, summary_provider, deadline)
         return SummaryResponse(
             document_id=document_id, filename=filename, format=payload.format, sections=sections,
-            status="completed" if sections else "insufficient_content",
+            status="partial" if next_segment is not None else "completed" if sections else "insufficient_content",
+            next_segment=next_segment, total_segments=total,
             provider=summary_provider.name, model=summary_provider.model,
         )
 

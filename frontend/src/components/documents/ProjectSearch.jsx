@@ -1,3 +1,4 @@
+import { label } from '../sourceLabel.js'
 import { useEffect, useRef, useState } from 'react'
 import { Search } from 'lucide-react'
 import { getErrorMessage } from '../../api/axios.js'
@@ -62,7 +63,7 @@ export default function ProjectSearch({ projectId }) {
             <li key={result.chunk_id} className="rounded-xl border border-line bg-surface p-4">
               <p className="break-words text-sm font-semibold text-ink">{result.document_name}</p>
               <p className="mt-1 text-xs text-muted">
-                Page {result.page_number} · Similarity {result.similarity_score.toFixed(2)}
+                {label(result)} · Similarity {result.similarity_score.toFixed(2)}
               </p>
               <p className="mt-3 whitespace-pre-wrap break-words text-sm leading-6 text-ink">{result.chunk_text}</p>
             </li>

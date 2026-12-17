@@ -28,7 +28,9 @@ def search(client, headers, project_id, query="How does chlorophyll work?", **op
     return client.post(f"/api/projects/{project_id}/search", headers=headers, json={"query": query, **options})
 
 
-def test_search_ranks_chunks_and_returns_page_metadata(client, auth_headers, indexed_pdf):
+def test_search_ranks_chunks_and_returns_page_metadata(client, auth_headers, indexed_pdf, monkeypatch):
+    from app.config import get_settings
+    monkeypatch.setattr(get_settings(), "min_similarity", 0.0)  # include orthogonal control
     project_id, document_id = indexed_pdf
     response = search(client, auth_headers, project_id, "  How does chlorophyll work?  ", top_k=2)
     assert response.status_code == 200
@@ -77,7 +79,7 @@ def test_search_recovers_from_sql_and_reuses_good_index(client, auth_headers, in
         if damage == "corrupted":
             data[-1] ^= 1
         else:
-            data[len(b"STUDY-FAISS-1\n")] ^= 1
+            data[len(b"STUDY-FAISS-2\n")] ^= 1
         path.write_bytes(data)
 
     encode = embedding_service.model.encode
@@ -109,7 +111,7 @@ def test_reindex_and_delete_remove_vectors_and_chunks(client, auth_headers, inde
 
     second = upload(client, project_id, auth_headers, "other.txt", b"Glaciers carve valleys.").json()
     assert client.delete(f"/api/documents/{document_id}", headers=auth_headers).status_code == 204
-    assert [row["document_name"] for row in search(client, auth_headers, project_id).json()["results"]] == ["other.txt"]
+    assert [row["document_name"] for row in search(client, auth_headers, project_id, "Glaciers").json()["results"]] == ["other.txt"]
     with TestingSessionLocal() as db:
         project = db.get(Project, project_id)
         assert store.load(project_id, project.vector_revision).ntotal == 1
@@ -178,3 +180,45 @@ def test_backfill_indexes_phase_three_pages_and_project_delete_discards_index(
     assert search(client, auth_headers, project_id).status_code == 404
     with TestingSessionLocal() as db:
         assert not db.scalars(select(DocumentChunk)).all()
+
+
+def test_repeat_reprocess(indexed_pdf, monkeypatch):
+    project_id, document_id = indexed_pdf
+    monkeypatch.setattr(rebuild_vectors, "get_engine", lambda: test_engine)
+    monkeypatch.setattr("sys.argv", ["rebuild_vectors", project_id, "--reprocess"])
+    for _ in range(2):
+        rebuild_vectors.main()
+        with TestingSessionLocal() as db:
+            doc = db.get(Document, UUID(document_id))
+            assert doc.processing_status == "completed" and len(doc.chunks) == 2
+            assert doc.project_id == UUID(project_id)
+
+
+def test_hybrid_and_scoped_keywords(client, auth_headers, indexed_pdf, monkeypatch):
+    from app.config import get_settings
+    from app.services.hybrid import fuse, lexical_index
+    settings = get_settings()
+    monkeypatch.setattr(settings, "min_similarity", 0.25)
+    assert fuse([(1, 0.1), (2, 0.25)], "rare", lexical_index([(1, "rare")]), 20) == [2, 1]
+    project, first = indexed_pdf
+    second = upload(client, project, auth_headers, "rare.txt", b"chlorophyll rare").json()["id"]
+    assert search(client, auth_headers, project, "rare", document_ids=[first]).json()["results"] == []
+    assert search(client, auth_headers, project, "rare").json()["results"][0]["document_id"] == second
+
+
+def test_heading_and_reranker(monkeypatch):
+    from app.services import hybrid
+    from app.services.document_index import embedding_text
+    from app.services.embedding_service import query_input
+    from app.config import get_settings
+    from types import SimpleNamespace
+    item = SimpleNamespace(chunk_text="body", start_char=8, end_char=12, document_id=1, page_number=1)
+    assert embedding_text(item, "HEADING\nbody") == "HEADING\nbody"
+    assert item.chunk_text == "body"
+    monkeypatch.setattr(get_settings(), "embedding_model", "BAAI/bge-small-en-v1.5")
+    assert query_input("topic").startswith("Represent this sentence")
+    other = SimpleNamespace(**{**vars(item), "chunk_text": "different", "start_char": 20, "end_char": 29})
+    monkeypatch.setattr(hybrid, "cross_encoder", lambda _: SimpleNamespace(predict=lambda pairs: [0, 1]))
+    assert hybrid.finalize("q", [item, item, other], 1, True) == [other]
+    monkeypatch.setattr(hybrid, "cross_encoder", lambda _: None)
+    assert hybrid.finalize("q", [item, other], 1, True) == [item]

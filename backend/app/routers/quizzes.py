@@ -5,14 +5,15 @@ from datetime import UTC, datetime, timedelta
 from itertools import accumulate
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from sqlalchemy import func, literal, select, union_all
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from app.database import get_db
-from app.deps import get_current_user, get_groq_provider
+from app.services.progress import track_generation
+from app.deps import Provider, get_current_user, provider_for
 from app.models import DocumentPage, User
 from app.routers.documents import _require_owned_document, _require_study_document, _wait_for_disconnect
 from app.routers.projects import get_owned_project
@@ -20,7 +21,7 @@ from app.schemas.quiz import (
     ActiveQuiz, Answer, Citation, InsufficientQuiz, QuestionResult, QuizRequest, QuizResult, QuizSubmission,
 )
 from app.services.document_summary import MAX_DOCUMENT_CHARS, SourceSegment, _document_segments
-from app.services.llm_provider import GroqProvider, LLMProviderError
+from app.services.llm_provider import LLMProviderError
 from app.services.quiz import QUIZ_TIMEOUT, VerifiedQuestion, generate_quiz, sample_positions
 
 router = APIRouter(tags=["quizzes"])
@@ -36,6 +37,8 @@ class Attempt:
     owner: UUID
     view: ActiveQuiz
     questions: list[VerifiedQuestion]
+    generation_id: UUID | None = None
+    parameters: QuizRequest | None = None
     submission: dict[str, Answer] | None = None
     result: QuizResult | None = None
 
@@ -113,11 +116,12 @@ def _load_quiz_source(db: Session, document_id: UUID, user_id: UUID) -> tuple[st
         db.rollback()
 
 
-@router.post("/api/documents/{document_id}/quiz", response_model=ActiveQuiz | InsufficientQuiz)
+@router.post("/api/documents/{document_id}/quiz", dependencies=[Depends(track_generation)], response_model=ActiveQuiz | InsufficientQuiz)
 async def create_quiz(
     document_id: UUID, payload: QuizRequest, request: Request, response: Response,
     db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
-    provider: GroqProvider = Depends(get_groq_provider),
+    provider: Provider = Depends(provider_for("quiz")),
+    replay_id: UUID | None = Header(None, alias="X-Generation-ID"),
 ) -> ActiveQuiz | InsufficientQuiz:
     user_id = current_user.id
     deadline = asyncio.get_running_loop().time() + QUIZ_TIMEOUT
@@ -125,6 +129,16 @@ async def create_quiz(
 
     async def generate() -> ActiveQuiz | InsufficientQuiz:
         filename, segments = await run_in_threadpool(_load_quiz_source, db, document_id, user_id)
+        if replay_id is not None:
+            async with attempt_lock:
+                _prune()
+                for attempt in attempts.values():
+                    if attempt.owner != user_id or attempt.generation_id != replay_id:
+                        continue
+                    if (attempt.view.document_id != document_id or attempt.parameters != payload
+                            or attempt.result is not None):
+                        raise HTTPException(409, "This request ID was already used for a different or completed quiz.")
+                    return attempt.view
         if generation_slot.locked():
             raise LLMProviderError(429, "A quiz is already generating. Try again when it finishes.")
         async with generation_slot:
@@ -141,7 +155,7 @@ async def create_quiz(
                 expires_at=_now() + ATTEMPT_TTL, questions=[item.public() for item in questions],
             )
             async with attempt_lock:
-                attempts[view.quiz_id] = Attempt(user_id, view, questions)
+                attempts[view.quiz_id] = Attempt(user_id, view, questions, replay_id, payload)
             return view
 
     work = asyncio.create_task(generate())

@@ -293,3 +293,19 @@ def test_page_insert_failure_rolls_back_all_pages_and_marks_document_failed(clie
     pages = client.get(f"/api/documents/{document['id']}/pages/", headers=auth_headers).json()
     assert pages["pages"] == []
     assert pages["total_pages"] == 0
+
+
+def test_virtual_sections(tmp_path):
+    from app.services.document_extractor import extract_txt, extract_docx
+    from docx import Document
+    path = tmp_path / "test.txt"
+    text = "x" * 2600 + "\n\n" + "y" * 1000
+    path.write_text(text, encoding="utf8", newline="")
+    pages = extract_txt(path)
+    assert len(pages) == 2 and "".join(p.content for p in pages) == text
+    doc = Document()
+    for title in ["First", "Second"]:
+        doc.add_heading(title, 1)
+        doc.add_paragraph("Text")
+    doc.save(tmp_path / "d.docx")
+    assert [p.content for p in extract_docx(tmp_path / "d.docx")] == ["First\nText", "Second\nText"]

@@ -1,0 +1,218 @@
+[
+  {
+    "question": "What does a SQL join combine?",
+    "expected_document": "SQL-Joins.pdf",
+    "expected_pages": [
+      1,
+      1
+    ],
+    "expected_answer": "Rows from two tables"
+  },
+  {
+    "question": "How does the ON condition affect matching?",
+    "expected_document": "SQL-Joins.pdf",
+    "expected_pages": [
+      1,
+      1
+    ],
+    "expected_answer": "Decides which pairs match"
+  },
+  {
+    "question": "Which input table is on the left?",
+    "expected_document": "SQL-Joins.pdf",
+    "expected_pages": [
+      1,
+      1
+    ],
+    "expected_answer": "Students"
+  },
+  {
+    "question": "Which club_id belongs to Asha?",
+    "expected_document": "SQL-Joins.pdf",
+    "expected_pages": [
+      1,
+      1
+    ],
+    "expected_answer": "10"
+  },
+  {
+    "question": "What is Ravi's club_id?",
+    "expected_document": "SQL-Joins.pdf",
+    "expected_pages": [
+      1,
+      1
+    ],
+    "expected_answer": "20"
+  },
+  {
+    "question": "Which student has club_id 30?",
+    "expected_document": "SQL-Joins.pdf",
+    "expected_pages": [
+      1,
+      1
+    ],
+    "expected_answer": "Mira"
+  },
+  {
+    "question": "Which club has ID 40?",
+    "expected_document": "SQL-Joins.pdf",
+    "expected_pages": [
+      1,
+      1
+    ],
+    "expected_answer": "Drama"
+  },
+  {
+    "question": "What happens when several rows satisfy the condition?",
+    "expected_document": "SQL-Joins.pdf",
+    "expected_pages": [
+      1,
+      1
+    ],
+    "expected_answer": "Every matching pair produces a row"
+  },
+  {
+    "question": "What do outer joins put into missing columns?",
+    "expected_document": "SQL-Joins.pdf",
+    "expected_pages": [
+      2,
+      2
+    ],
+    "expected_answer": "NULL"
+  },
+  {
+    "question": "What does NULL mean in this example?",
+    "expected_document": "SQL-Joins.pdf",
+    "expected_pages": [
+      2,
+      2
+    ],
+    "expected_answer": "No matching row supplied a value"
+  },
+  {
+    "question": "Why does Mira have a NULL club in the left join?",
+    "expected_document": "SQL-Joins.pdf",
+    "expected_pages": [
+      2,
+      2
+    ],
+    "expected_answer": "No club has ID 30"
+  },
+  {
+    "question": "Why is Drama kept by the right join?",
+    "expected_document": "SQL-Joins.pdf",
+    "expected_pages": [
+      2,
+      2
+    ],
+    "expected_answer": "All clubs are kept"
+  },
+  {
+    "question": "Which join is recommended for a student roster?",
+    "expected_document": "SQL-Joins.pdf",
+    "expected_pages": [
+      2,
+      2
+    ],
+    "expected_answer": "LEFT JOIN"
+  },
+  {
+    "question": "Which join is recommended for a directory including empty clubs?",
+    "expected_document": "SQL-Joins.pdf",
+    "expected_pages": [
+      2,
+      2
+    ],
+    "expected_answer": "RIGHT JOIN"
+  },
+  {
+    "question": "Why is the student field NULL for Drama?",
+    "expected_document": "SQL-Joins.pdf",
+    "expected_pages": [
+      2,
+      2
+    ],
+    "expected_answer": "No student has ID 40"
+  },
+  {
+    "question": "How is the right join written with table aliases?",
+    "expected_document": "SQL-Joins.pdf",
+    "expected_pages": [
+      2,
+      2
+    ],
+    "expected_answer": "RIGHT JOIN Clubs AS c ON s.club_id = c.club_id"
+  },
+  {
+    "question": "How many rows are in the full outer join?",
+    "expected_document": "SQL-Joins.pdf",
+    "expected_pages": [
+      3,
+      3
+    ],
+    "expected_answer": "Four"
+  },
+  {
+    "question": "Which unmatched rows contribute to the full result?",
+    "expected_document": "SQL-Joins.pdf",
+    "expected_pages": [
+      3,
+      3
+    ],
+    "expected_answer": "Mira and Drama"
+  },
+  {
+    "question": "Which join keeps both unmatched rows?",
+    "expected_document": "SQL-Joins.pdf",
+    "expected_pages": [
+      3,
+      3
+    ],
+    "expected_answer": "FULL OUTER"
+  },
+  {
+    "question": "Which two joins have equal row counts in the comparison?",
+    "expected_document": "SQL-Joins.pdf",
+    "expected_pages": [
+      3,
+      3
+    ],
+    "expected_answer": "LEFT and RIGHT"
+  },
+  {
+    "question": "What are the row counts for all four joins?",
+    "expected_document": "SQL-Joins.pdf",
+    "expected_pages": [
+      3,
+      3
+    ],
+    "expected_answer": "2, 3, 3, 4"
+  },
+  {
+    "question": "What is the SQL syntax for the full outer join in this example?",
+    "expected_document": "SQL-Joins.pdf",
+    "expected_pages": [
+      3,
+      3
+    ],
+    "expected_answer": "FULL OUTER JOIN Clubs AS c ON s.club_id = c.club_id"
+  },
+  {
+    "question": "How many rows does the right join return?",
+    "expected_document": "SQL-Joins.pdf",
+    "expected_pages": [
+      2,
+      3
+    ],
+    "expected_answer": "Three"
+  },
+  {
+    "question": "Does the left join keep Drama?",
+    "expected_document": "SQL-Joins.pdf",
+    "expected_pages": [
+      2,
+      3
+    ],
+    "expected_answer": "No"
+  }
+]

@@ -75,6 +75,7 @@ export default function DocumentQuiz({ document, projectName, onClose, onAttempt
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const request = useRef(null)
+  const retry = useRef(null)
   const confirmPanel = useRef(null)
   const reviewed = quiz?.status === 'submitted'
   const hasAttempt = quiz?.status === 'active' || reviewed
@@ -126,7 +127,12 @@ export default function DocumentQuiz({ document, projectName, onClose, onAttempt
     event.preventDefault()
     reset()
     return run('Generating quiz', async (signal) => {
-      const result = await quizService.generate(document.id, { type, question_count: count }, signal)
+      const key = [document.id, type, count].join('/')
+      if (retry.current?.key !== key) retry.current = { key, id: crypto.randomUUID() }
+      const result = await quizService.generate(
+        document.id, { type, question_count: count }, signal, setBusy, retry.current.id,
+      )
+      retry.current = null
       if (!signal.aborted) setQuiz(result)
     }, 'Could not generate a quiz.')
   }
@@ -173,6 +179,10 @@ export default function DocumentQuiz({ document, projectName, onClose, onAttempt
             </select>
           </div>
           <button className="primary-button min-h-[46px]" type="submit" disabled={Boolean(busy)}><CircleHelp size={16} /> Generate quiz</button>
+          {busy && <button className="secondary-button" type="button" onClick={() => {
+            request.current?.abort()
+            setBusy('')
+          }}>Cancel</button>}
         </form>
         {busy && <LoadingSpinner label={busy} />}
         {error && <ErrorMessage>{error}</ErrorMessage>}

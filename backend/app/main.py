@@ -7,7 +7,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import get_settings
 from app.routers import auth, chat, conversations, documents, exam_answers, projects, quizzes, search
 
+from app.services import progress
 from app.services.auth_limit import AuthRateLimiter
+from app.services.groq_coordinator import GroqCoordinator
 from app.services.llm_provider import GroqProvider
 
 
@@ -21,7 +23,9 @@ def create_groq_client() -> httpx.AsyncClient:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     async with create_groq_client() as client:
-        yield {"groq_client": client, "auth_limiter": AuthRateLimiter()}
+        coordinator = GroqCoordinator(settings.groq_max_concurrency, settings.groq_rpm, settings.groq_tpm,
+                                      progress.waiting)
+        yield {"groq_client": client, "groq_coordinator": coordinator, "auth_limiter": AuthRateLimiter()}
 
 
 settings = get_settings()
@@ -35,6 +39,7 @@ app.add_middleware(
     expose_headers=["Retry-After"],
 )
 app.include_router(auth.router)
+app.include_router(progress.router)
 app.include_router(projects.router)
 app.include_router(documents.router)
 app.include_router(search.router)

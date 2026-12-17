@@ -1,8 +1,15 @@
+import { useEffect, useRef } from 'react'
+import { label } from '../sourceLabel.js'
 import { ArrowUpRight, FileSearch } from 'lucide-react'
 
 export default function RetrievedPassages({ message, onOpenPage }) {
-  const sources = message?.sources || []
+  const sources = [...(message?.sources || [])]
   const cited = new Set(message?.cited_source_ids || [])
+  sources.sort((a, b) => Number(cited.has(b.source_id)) - Number(cited.has(a.source_id)))
+  const selected = useRef(null)
+  useEffect(() => {
+    selected.current?.scrollIntoView({ block: 'nearest' })
+  }, [message])
   return (
     <aside id="passages" className="surface min-w-0 scroll-mt-20 p-4 min-[1150px]:h-full min-[1150px]:min-h-[34rem]" aria-labelledby="passages-heading">
       <h2 id="passages-heading" className="font-semibold text-ink">Retrieved passages</h2>
@@ -10,10 +17,11 @@ export default function RetrievedPassages({ message, onOpenPage }) {
       {sources.length ? (
         <ul className="mt-4 space-y-3">
           {sources.map((source) => (
-            <li key={source.source_id} className="rounded-xl border border-line p-3">
+            <li key={source.source_id} ref={message.selected === source.source_id ? selected : null}
+              className={`rounded-xl border border-line p-3 ${message.selected === source.source_id ? 'ring-2 ring-brand-600' : ''}`}>
               <div className="flex items-start justify-between gap-2">
                 <p className="min-w-0 break-words text-xs font-semibold text-ink [overflow-wrap:anywhere]">{source.filename}</p>
-                <span className="citation shrink-0">p. {source.page_number}</span>
+                <span className="citation shrink-0">{label(source, true)}</span>
               </div>
               {Number.isFinite(source.similarity) ? (
                 <div className="mt-2 flex items-center gap-2">
@@ -31,7 +39,7 @@ export default function RetrievedPassages({ message, onOpenPage }) {
                   <p className="mt-1 whitespace-pre-wrap break-words">{source.excerpt}</p>
                 </details>
               ) : <p className="mt-2 whitespace-pre-wrap break-words text-xs leading-5 text-ink">{source.excerpt}</p>}
-              <button type="button" onClick={() => onOpenPage(source)} className="mt-2 inline-flex items-center gap-1 rounded text-xs font-semibold text-brand-800 hover:underline">Open page {source.page_number} <ArrowUpRight size={13} /></button>
+              <button type="button" onClick={() => onOpenPage(source)} className="mt-2 inline-flex items-center gap-1 rounded text-xs font-semibold text-brand-800 hover:underline">Open {label(source)} <ArrowUpRight size={13} /></button>
             </li>
           ))}
         </ul>

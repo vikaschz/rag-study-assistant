@@ -15,7 +15,7 @@ from filelock import FileLock
 from app.config import get_settings
 
 logger = logging.getLogger(__name__)
-FORMAT = b"STUDY-FAISS-1\n"
+FORMAT = b"STUDY-FAISS-2\n"
 LOCK_TIMEOUT = 120
 
 

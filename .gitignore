@@ -37,3 +37,8 @@ backend/storage/
 .DS_Store
 Thumbs.db
 .zip/
+
+# Local tunnel executables
+/.ngrok.exe.old
+/tools/ngrok.exe
+/tools/cloudflared.exe

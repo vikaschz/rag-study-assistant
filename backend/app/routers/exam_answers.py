@@ -1,21 +1,22 @@
 import asyncio
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from app.database import get_db
-from app.deps import get_current_user, get_groq_provider
+from app.deps import Provider, get_current_user, provider_for
 from app.models import DocumentPage, User
-from app.routers.documents import _require_owned_document
+from app.routers.documents import _require_owned_document, _wait_for_disconnect
 from app.routers.projects import get_owned_project
 from app.routers.search import retrieve_project_results
 from app.schemas.exam_answer import ExamAnswerRequest, ExamAnswerResponse
 from app.schemas.search import SearchRequest, SearchResult
+from app.services.progress import stage, track_generation
 from app.services.exam_answer import generate_exam_answer
-from app.services.llm_provider import GroqProvider, LLMProviderError
+from app.services.llm_provider import LLMProviderError
 
 router = APIRouter(tags=["exam answers"])
 PASSAGE_COUNT = {2: 4, 5: 6, 10: 8}
@@ -38,18 +39,29 @@ def _retrieve_passages(db: Session, document_id: UUID, user_id: UUID, search: Se
     return retrieve_project_results(project_id, search, db, user_id, document_id=document_id)
 
 
-@router.post("/api/documents/{document_id}/exam-answer", response_model=ExamAnswerResponse)
+@router.post("/api/documents/{document_id}/exam-answer", dependencies=[Depends(track_generation)], response_model=ExamAnswerResponse)
 async def create_exam_answer(
-    document_id: UUID, payload: ExamAnswerRequest, db: Session = Depends(get_db),
+    document_id: UUID, payload: ExamAnswerRequest, request: Request, db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
-    provider: GroqProvider = Depends(get_groq_provider),
+    provider: Provider = Depends(provider_for("exam")),
 ) -> ExamAnswerResponse:
+    stage("Finding supporting passages")
     search = SearchRequest(query=payload.question, top_k=PASSAGE_COUNT[payload.marks])
     results = await run_in_threadpool(_retrieve_passages, db, document_id, current_user.id, search)
+    stage(f"Writing the {payload.marks}-mark answer and checking citations")
+    work = asyncio.create_task(generate_exam_answer(payload, results, provider))
+    disconnect = asyncio.create_task(_wait_for_disconnect(request))
     try:
         async with asyncio.timeout(90):
-            return await generate_exam_answer(payload, results, provider)
+            done, _ = await asyncio.wait((work, disconnect), return_when=asyncio.FIRST_COMPLETED)
+            if disconnect in done:
+                raise HTTPException(499, "Exam answer generation was canceled.")
+            return await work
     except LLMProviderError as error:
         raise HTTPException(status_code=error.status_code, detail=str(error), headers=error.headers) from None
     except TimeoutError:
         raise HTTPException(status_code=504, detail="The exam answer request timed out. Try again.") from None
+    finally:
+        work.cancel()
+        disconnect.cancel()
+        await asyncio.gather(work, disconnect, return_exceptions=True)

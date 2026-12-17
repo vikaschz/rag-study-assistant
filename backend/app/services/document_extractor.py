@@ -54,14 +54,34 @@ def _docx_blocks(document: DocxDocumentType) -> Iterator[Paragraph | Table]:
             yield Table(child, document)
 
 
+def sections(text: str, limit: int = 2800):
+    if not text:
+        yield ""
+    start = 0
+    while start < len(text):
+        end = start + limit
+        if end < len(text):
+            for delimiter in ("\r\n\r\n", "\n\n", "\n", " "):
+                pos = text.rfind(delimiter, start + limit // 2, end)
+                if pos >= 0:
+                    end = pos + len(delimiter)
+                    break
+        yield text[start:end]
+        start = end
+
+
 def extract_docx(file_path: str | Path) -> list[ExtractedPage]:
     try:
         document = open_docx(file_path)
+        groups = []
         blocks: list[str] = []
         for block in _docx_blocks(document):
             if isinstance(block, Paragraph):
                 text = block.text
                 if text:
+                    if block.style and block.style.name.startswith("Heading") and blocks:
+                        groups.append("\n".join(blocks))
+                        blocks = []
                     blocks.append(text)
             else:
                 rows = ["\t".join(cell.text.replace("\n", " / ") for cell in row.cells) for row in block.rows]
@@ -70,7 +90,9 @@ def extract_docx(file_path: str | Path) -> list[ExtractedPage]:
                     blocks.append(table_text)
     except Exception:
         raise ExtractionError("Could not read this DOCX document. It may be corrupted or malformed.") from None
-    return _require_text([ExtractedPage(1, "\n".join(blocks))], "docx")
+    groups.append("\n".join(blocks))
+    parts = (part for group in groups for part in sections(group))
+    return _require_text([ExtractedPage(i, part) for i, part in enumerate(parts, 1)], "docx")
 
 
 def _shape_text(shape: BaseShape) -> list[str]:
@@ -103,7 +125,7 @@ def extract_txt(file_path: str | Path) -> list[ExtractedPage]:
         raise ExtractionError("Could not decode this TXT file as UTF-8 text.") from None
     except OSError:
         raise ExtractionError("Could not read this TXT file.") from None
-    return _require_text([ExtractedPage(1, content)], "txt")
+    return _require_text([ExtractedPage(i, part) for i, part in enumerate(sections(content), 1)], "txt")
 
 
 def extract_document(file_path: str | Path, file_type: str) -> list[ExtractedPage]:

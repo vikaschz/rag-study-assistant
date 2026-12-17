@@ -18,7 +18,8 @@ class GeminiProvider(LLMHTTPProvider):
         return {"x-goog-api-key": self._api_key}
 
     async def complete_json(
-        self, system_prompt: str, user_content: str, *, json_schema: dict,
+        self, system_prompt: str, user_content: str, *, json_schema: dict | None = None,
+        max_completion_tokens: int = 4096, reasoning_effort: str | None = None,
         retry: bool = True, deadline: float | None = None,
     ) -> str:
         if not self._api_key or not self.model:
@@ -29,19 +30,19 @@ class GeminiProvider(LLMHTTPProvider):
             "contents": [{"role": "user", "parts": [{"text": user_content}]}],
             "generationConfig": {
                 "responseMimeType": "application/json",
-                "responseJsonSchema": json_schema["schema"],
-                "maxOutputTokens": 4096,
+                **({"responseJsonSchema": json_schema["schema"]} if json_schema else {}),
+                "maxOutputTokens": max_completion_tokens,
             },
         }, self.max_attempts if retry else 1, deadline)
         try:
-            candidate = response.json()["candidates"][0]
+            candidate = response["candidates"][0]
             if candidate["finishReason"] == "STOP":
                 text = "".join(part.get("text", "") for part in candidate["content"]["parts"] if not part.get("thought"))
                 if text.strip():
                     return text
         except (ValueError, KeyError, IndexError, TypeError, AttributeError):
             pass
-        raise LLMProviderError(502, "Gemini returned an incomplete summary. Try again.")
+        raise LLMProviderError(502, "Gemini returned an incomplete response. Try again.")
 
     @staticmethod
     def _status_error(response: httpx.Response) -> LLMProviderError:
@@ -54,5 +55,5 @@ class GeminiProvider(LLMHTTPProvider):
         if response.status_code == 429:
             return LLMProviderError(429, "Gemini's rate limit was reached. Try again shortly.",
                                     retry_after=retry_after_seconds(response))
-        return LLMProviderError(502, "Gemini could not generate a summary. Try again shortly.",
+        return LLMProviderError(502, "Gemini could not generate a response. Try again shortly.",
                                 retry_after=retry_after_seconds(response))

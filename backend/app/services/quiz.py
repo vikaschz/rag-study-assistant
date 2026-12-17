@@ -11,11 +11,12 @@ from pydantic import BaseModel, ValidationError
 
 from app.schemas.quiz import Candidate, Candidates, OptionId, PublicQuestion, QuizOption, QuizRequest, Review
 from app.services.document_summary import SourceSegment, _json, _original_excerpt
-from app.services.llm_provider import GroqProvider, LLMProviderError
+from app.services.progress import stage
+from app.services.llm_provider import LLMHTTPProvider, LLMProviderError
 
 QUIZ_TIMEOUT = 150
-MAX_BATCHES = 3
-BATCH_BYTES = 10_000
+MAX_BATCHES = 2
+BATCH_BYTES = 16_000
 REQUEST_BYTES = 20_000
 OPTION_IDS: tuple[OptionId, ...] = ("A", "B", "C", "D")
 STRICT_OUTPUT_MODELS = {"openai/gpt-oss-20b", "openai/gpt-oss-120b"}
@@ -24,6 +25,11 @@ DRAFT = (
     "Draft distinct questions that test understanding, not transcription. Respect the quotas by type; "
     "return fewer if there is insufficient evidence. Use the mcq and short_answer lists for the corresponding quotas. "
     "Use an empty list for a zero quota. Do not test the same fact twice across both lists. "
+    "Spread questions across different topics from early, middle and late segments. Mix foundational "
+    "questions with application and reasoning problems when supported. Vary the correct option position. "
+    "Ask which behavior is explicitly described, avoiding broad 'can be used' questions where "
+    "several implementations are possible. "
+    "Explain why the answer follows. Use common confusions as plausible but demonstrably wrong distractors. "
     "Copy one supplied segment ID exactly, and quote a short "
     "verbatim phrase from that segment. Choose a relationship that is fully stated in that segment. "
     "For MCQs, supply four plausible distinct options, exactly one correct letter A-D, and an explanation. "
@@ -37,6 +43,8 @@ REVIEW_PROMPT = (
     "For MCQ independently list all correct letters. Mark ambiguous if there is not exactly one correct answer "
     "or if the source does not make the distractors clearly wrong for the question. A distractor may contradict "
     "a stated fact without appearing verbatim. "
+    "Reject broad possibility questions if another choice could implement the same behavior. "
+    "Absence from a passage alone does not prove an alternative wrong. "
     "Mark near-identical questions duplicate; keep only the strongest of them. For short answers return an empty letter list. "
     "Return exactly one verdict for every candidate ID. Do not rewrite candidates or make up evidence."
 )
@@ -59,7 +67,7 @@ class VerifiedQuestion:
 
 
 def invalid_quiz() -> LLMProviderError:
-    return LLMProviderError(502, "Groq returned an incomplete or invalid quiz. Try again.")
+    return LLMProviderError(502, "The provider returned an incomplete or invalid quiz. Try again.")
 
 
 def sample_positions(size: int, limit: int) -> list[int]:
@@ -74,14 +82,14 @@ def _quotas(request: QuizRequest) -> dict[str, int]:
     return {"mcq": mcq, "short_answer": count - mcq}
 
 
-def _plan_batches(segments: Sequence[SourceSegment]) -> list[list[SourceSegment]]:
+def _plan_batches(segments: Sequence[SourceSegment], limit: int = BATCH_BYTES) -> list[list[SourceSegment]]:
     batches = []
     batch = []
     empty_size = len('{"segments":[]}')
     size = empty_size
     for segment in segments:
         segment_size = len(_json(segment.as_input()).encode("utf-8"))
-        if batch and size + segment_size + 1 > BATCH_BYTES:
+        if batch and size + segment_size + 1 > limit:
             batches.append(batch)
             batch = []
             size = empty_size
@@ -89,18 +97,24 @@ def _plan_batches(segments: Sequence[SourceSegment]) -> list[list[SourceSegment]
         batch.append(segment)
     if batch:
         batches.append(batch)
-    if len(batches) > MAX_BATCHES:
-        # Give the last draft adequate context even if the final packed batch is only a partial one.
-        preceding = []
-        for segment in reversed(batches[-2]):
-            extra_size = len(_json(segment.as_input()).encode("utf-8")) + 1
-            if size + extra_size > BATCH_BYTES:
+    if len(batches) <= MAX_BATCHES:
+        return batches
+
+    # Sample each half across its entire page range, including the middle of the document.
+    sampled = []
+    for index in range(MAX_BATCHES):
+        part = segments[index * len(segments) // MAX_BATCHES:(index + 1) * len(segments) // MAX_BATCHES]
+        sizes = [len(_json(segment.as_input()).encode("utf-8")) + 1 for segment in part]
+        count = min(len(part), (limit - empty_size) * len(part) // sum(sizes))
+        while count >= 2:
+            positions = sample_positions(len(part), count)
+            if sum(sizes[i] for i in positions) + empty_size <= limit:
+                sampled.append([part[i] for i in positions])
                 break
-            preceding.append(segment)
-            size += extra_size
-        batches[-1] = [*reversed(preceding), *batches[-1]]
-    # Keep the original request limit and spread batches across the source.
-    return [batches[index] for index in sample_positions(len(batches), MAX_BATCHES)]
+            count = max(2, count // 2) if count > 2 else 1
+        if count < 2:
+            sampled.append([part[0]])
+    return sampled
 
 
 def _candidate_quotas(request: QuizRequest, batch_count: int) -> list[dict[str, int]]:
@@ -119,11 +133,11 @@ def _candidate_quotas(request: QuizRequest, batch_count: int) -> list[dict[str, 
     return quotas
 
 
-def _completion_format(provider: GroqProvider, instructions: str, output: type[Output]) -> tuple[str, dict, int]:
+def _completion_format(provider: LLMHTTPProvider, instructions: str, output: type[Output]) -> tuple[str, dict, int]:
     schema = output.model_json_schema()
     options = {}
     system = f"{GROUNDING} {instructions} Return a JSON object."
-    if provider.model in STRICT_OUTPUT_MODELS:
+    if provider.name != "groq" or provider.model in STRICT_OUTPUT_MODELS:
         # These response models have one top-level object and flat object definitions.
         for model in (schema, *schema.get("$defs", {}).values()):
             model["required"] = list(model["properties"])
@@ -139,7 +153,7 @@ def _completion_format(provider: GroqProvider, instructions: str, output: type[O
 
 
 async def _complete(
-    provider: GroqProvider, instructions: str, payload: dict, output: type[Output],
+    provider: LLMHTTPProvider, instructions: str, payload: dict, output: type[Output],
     deadline: float, max_tokens: int,
 ) -> Output:
     system, options, payload_budget = _completion_format(provider, instructions, output)
@@ -162,6 +176,9 @@ def _usable(candidate: Candidate) -> bool:
     if not candidate.question.strip() or not candidate.excerpt.strip():
         return False
     if candidate.type == "mcq":
+        # A passage naming one implementation cannot rule out all possible alternatives.
+        if re.search(r"\b(?:can|could|may)\s+be\s+(?:used|chosen|applied)\b", candidate.question, re.I):
+            return False
         keys = {_fingerprint(option) for option in candidate.options}
         return (
             len(candidate.options) == len(keys) == 4 and "" not in keys and candidate.correct_option_id is not None
@@ -177,13 +194,18 @@ def _usable(candidate: Candidate) -> bool:
 def _review_payload(items: list[VerifiedQuestion]) -> dict:
     evidence = {item.segment.id: item.segment.as_input() for item in items}
     return {
-        "candidates": [{"id": item.id, **item.candidate.model_dump()} for item in items],
+        "candidates": [
+            {"id": item.id, **item.candidate.model_dump(
+                exclude={"correct_option_id"}, exclude_none=True, exclude_defaults=True,
+            )}
+            for item in items
+        ],
         "segments": list(evidence.values()),
     }
 
 
 async def _review_questions(
-    items: list[VerifiedQuestion], provider: GroqProvider, deadline: float,
+    items: list[VerifiedQuestion], provider: LLMHTTPProvider, deadline: float, targets: dict[str, int],
 ) -> set[str]:
     _, _, budget = _completion_format(provider, REVIEW_PROMPT, Review)
     groups: list[list[VerifiedQuestion]] = []
@@ -199,7 +221,9 @@ async def _review_questions(
         groups.append(group)
 
     supported = set()
-    for group in groups:
+    counts = Counter()
+    for index, group in enumerate(groups, 1):
+        stage(f"Checking answers against sources (group {index} of {len(groups)})")
         review = await _complete(provider, REVIEW_PROMPT, _review_payload(group), Review, deadline, 2048)
         verdicts = {verdict.id: verdict for verdict in review.verdicts}
         if len(verdicts) != len(review.verdicts) or verdicts.keys() != {item.id for item in group}:
@@ -209,18 +233,26 @@ async def _review_questions(
             expected = [item.candidate.correct_option_id] if item.candidate.type == "mcq" else []
             if verdict.verdict == "supported" and verdict.correct_option_ids == expected:
                 supported.add(item.id)
+                counts[item.candidate.type] += 1
+        if all(counts[kind] >= count for kind, count in targets.items()):
+            break
     return supported
 
 
 async def generate_quiz(
-    segments: Sequence[SourceSegment], request: QuizRequest, provider: GroqProvider, deadline: float,
+    segments: Sequence[SourceSegment], request: QuizRequest, provider: LLMHTTPProvider, deadline: float,
 ) -> list[VerifiedQuestion]:
     if not segments:
         return []
-    batches = _plan_batches(segments)
+    limit = BATCH_BYTES
+    if provider.coordinator:
+        # Reserve space for the draft schema, instructions and generated candidates.
+        limit = min(limit, max(8_000, (provider.coordinator.tpm - 4096 - 800) * 4))
+    batches = await asyncio.to_thread(_plan_batches, segments, limit)
     drafts: list[list[tuple[Candidate, SourceSegment]]] = []
     seen = set()
     for batch, quota in zip(batches, _candidate_quotas(request, len(batches)), strict=True):
+        stage(f"Drafting questions from group {len(drafts) + 1} of {len(batches)}")
         output = await _complete(
             provider, DRAFT, {"quotas": quota, "segments": [segment.as_input() for segment in batch]},
             Candidates, deadline, 4096,
@@ -241,6 +273,14 @@ async def generate_quiz(
                 continue
             seen.add(fingerprint)
             batch_drafts.append((candidate.model_copy(update={"excerpt": excerpt}), segment))
+        if len(batches) > 1:
+            # Review both ends before filling the middle, even if the first review meets the quota.
+            batch_drafts.sort(key=lambda pair: (pair[1].page, pair[1].offset))
+            middle = (len(batch_drafts) + 1) // 2
+            batch_drafts = [
+                item for pair in zip_longest(batch_drafts[:middle], reversed(batch_drafts[middle:]))
+                for item in pair if item is not None
+            ]
         drafts.append(batch_drafts)
 
     ordered_drafts = (draft for round_ in zip_longest(*drafts) for draft in round_ if draft is not None)
@@ -248,9 +288,11 @@ async def generate_quiz(
         VerifiedQuestion(f"Q{index}", candidate, segment)
         for index, (candidate, segment) in enumerate(ordered_drafts, 1)
     ]
-    supported = await _review_questions(verified, provider, deadline)
-
     remaining = _quotas(request)
+    available = Counter(item.candidate.type for item in verified)
+    if any(available[kind] < count for kind, count in remaining.items()):
+        return []
+    supported = await _review_questions(verified, provider, deadline, remaining)
     selected = []
     for item in verified:
         candidate = item.candidate

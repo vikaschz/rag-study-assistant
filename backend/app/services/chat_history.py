@@ -5,7 +5,7 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.models import Conversation, ConversationMessage
+from app.models import Conversation, ConversationMessage, Document
 from app.routers.projects import get_owned_project
 from app.schemas.chat import ChatHistoryMessage, ChatRequest, ChatResponse, SavedChatResponse
 
@@ -23,6 +23,15 @@ def require_conversation(
     if conversation is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
     return conversation
+
+
+def validate_selection(db, project_id, user_id, ids):
+    if ids is None:
+        return
+    found = set(db.scalars(select(Document.id).where(
+        Document.project_id == project_id, Document.user_id == user_id, Document.id.in_(ids))))
+    if not found or found != set(ids):
+        raise HTTPException(404, "Document not found")
 
 
 def prior_answer(db: Session, project_id: UUID, user_id: UUID, payload: ChatRequest) -> SavedChatResponse | None:
@@ -48,6 +57,10 @@ def prior_answer(db: Session, project_id: UUID, user_id: UUID, payload: ChatRequ
     ):
         raise HTTPException(status_code=409, detail="This request ID was already used for a different message.")
 
+    if payload.document_ids is not None and any(
+        UUID(source["document_id"]) not in payload.document_ids for source in assistant.sources
+    ):
+        raise HTTPException(409, "Request ID belongs to another selection.")
     return SavedChatResponse(
         conversation_id=assistant.conversation_id, answer=assistant.content, sources=assistant.sources,
         cited_source_ids=assistant.cited_source_ids, provider=assistant.provider, model=assistant.model,
@@ -59,6 +72,7 @@ def prepare_chat(
 ) -> tuple[SavedChatResponse | None, list[ChatHistoryMessage]]:
     try:
         get_owned_project(project_id, db, user_id)
+        validate_selection(db, project_id, user_id, payload.document_ids)
         if payload.conversation_id is not None:
             require_conversation(db, payload.conversation_id, user_id, project_id=project_id)
         saved = prior_answer(db, project_id, user_id, payload)

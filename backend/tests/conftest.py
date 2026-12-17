@@ -13,6 +13,16 @@ os.environ["JWT_SECRET_KEY"] = "test-only-secret-key-that-is-not-used-outside-te
 os.environ["JWT_ALGORITHM"] = "HS256"
 os.environ["ACCESS_TOKEN_EXPIRE_MINUTES"] = "30"
 os.environ["GEMINI_API_KEY"] = ""
+# Keep synthetic throughput tests independent of the developer's account limits.
+os.environ["GROQ_MAX_CONCURRENCY"] = "2"
+os.environ["GROQ_TPM"] = "1000000"
+os.environ["GROQ_RPM"] = "1000"
+os.environ["LLM_PROVIDER"] = "groq"
+os.environ["GROQ_API_KEY"] = ""
+# Never use local task overrides or credentials in the mocked API suite.
+for prefix in ("CHAT", "QUIZ", "SUMMARY", "SHORT_SUMMARY", "KEY_POINTS_SUMMARY", "DETAILED_SUMMARY", "EXAM"):
+    for suffix in ("PROVIDER", "MODEL", "API_KEY"):
+        os.environ[f"{prefix}_{suffix}"] = ""
 
 import httpx
 import numpy as np

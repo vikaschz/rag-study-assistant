@@ -1,4 +1,5 @@
 import api from '../api/axios.js'
+import { generate as generateRequest } from './generation.js'
 
 export const documentService = {
   async uploadDocument(projectId, file, onUploadProgress) {
@@ -27,23 +28,21 @@ export const documentService = {
     const { data } = await api.get(`/api/documents/${encodeURIComponent(documentId)}`)
     return data
   },
-  async summarizeDocument(documentId, format, signal) {
-    const { data } = await api.post(
+  async summarizeDocument(documentId, format, signal, onStage, startSegment = 0) {
+    return generateRequest(
       `/api/documents/${encodeURIComponent(documentId)}/summary`,
-      { format },
-      { signal, timeout: 210_000 },
+      format === 'detailed' ? { format, start_segment: startSegment } : { format },
+      signal, 210_000, onStage,
     )
-    return data
   },
   async deleteDocument(documentId) {
     await api.delete(`/api/documents/${encodeURIComponent(documentId)}`)
   },
-  async generateExamAnswer(documentId, question, marks, signal) {
-    const { data } = await api.post(
+  async generateExamAnswer(documentId, question, marks, signal, onStage) {
+    return generateRequest(
       `/api/documents/${encodeURIComponent(documentId)}/exam-answer`,
       { question, marks },
-      { signal, timeout: 110_000 },
+      signal, 110_000, onStage,
     )
-    return data
   },
 }

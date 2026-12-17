@@ -1,13 +1,13 @@
 import api from '../api/axios.js'
+import { generate as generateRequest } from './generation.js'
 
 export const projectService = {
-  async askQuestion(projectId, payload, signal) {
-    const { data } = await api.post(
+  async askQuestion(projectId, payload, signal, onStage) {
+    return generateRequest(
       `/api/projects/${encodeURIComponent(projectId)}/chat`,
       payload,
-      { signal, timeout: 330_000 },
+      signal, 200_000, onStage, payload.request_id,
     )
-    return data
   },
   async listConversations(projectId, signal) {
     const { data } = await api.get(`/api/projects/${encodeURIComponent(projectId)}/conversations`, { signal })

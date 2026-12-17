@@ -115,3 +115,23 @@ def test_auth_limits_both_routes_and_resets_window(client, monkeypatch):
     assert client.post("/api/auth/register", json=registration).status_code == 429
     now[0] += 60
     assert client.post("/api/auth/login", json=login).status_code == 200
+
+
+
+def test_provider_usage_logs_only_metadata(caplog):
+    caplog.set_level("INFO", logger="app.services.llm_provider")
+
+    def respond(request):
+        return httpx.Response(200, json={
+            "choices": [{"finish_reason": "stop", "message": {"content": "sensitive answer"}}],
+            "usage": {"prompt_tokens": 40, "completion_tokens": 25, "completion_tokens_details": {"reasoning_tokens": 8}},
+        })
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            await GroqProvider("sensitive-key", "demo-model", client).complete_json("system", "sensitive notes")
+
+    asyncio.run(run())
+    assert "provider=groq model=demo-model latency_ms=" in caplog.text
+    assert "input_tokens=40 output_tokens=25 reasoning_tokens=8" in caplog.text
+    assert "sensitive" not in caplog.text

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { getErrorMessage } from '../../api/axios.js'
 import { documentService } from '../../services/documentService.js'
 import { ErrorMessage } from '../common/Feedback.jsx'
+import ChatAnswerMarkdown from '../projects/ChatAnswerMarkdown.jsx'
 import LoadingSpinner from '../common/LoadingSpinner.jsx'
 
 function SummaryEntry({ entry }) {
@@ -16,9 +17,33 @@ function SummaryEntry({ entry }) {
   )
 }
 
+function appendNotes(previous, part) {
+  if (!previous) return part
+  if (previous.provider !== part.provider || previous.model !== part.model ||
+      previous.total_segments !== part.total_segments) {
+    throw new Error('summary-changed')
+  }
+  const sections = [...previous.sections]
+  const seen = new Set(sections.flatMap(section => section.entries.map(item => item.text.trim())))
+  for (const section of part.sections) {
+    const entries = section.entries.filter(item => !seen.has(item.text.trim()))
+    if (!entries.length) continue
+    const last = sections.at(-1)
+    if (last?.heading === section.heading) {
+      sections[sections.length - 1] = { ...last, entries: [...last.entries, ...entries] }
+    } else {
+      sections.push({ ...section, entries })
+    }
+  }
+  const status = part.status === 'partial' || !sections.length ? part.status : 'completed'
+  return { ...part, sections, status }
+}
+
 export default function DocumentSummary({ document }) {
   const [format, setFormat] = useState('short')
   const [result, setResult] = useState(null)
+  const [stage, setStage] = useState("")
+  const summaries = useRef(new Map())
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const currentRequest = useRef(null)
@@ -30,7 +55,7 @@ export default function DocumentSummary({ document }) {
     currentRequest.current = null
     setFormat(event.target.value)
     setLoading(false)
-    setResult(null)
+    setResult(summaries.current.get(document.id + event.target.value) ?? null)
     setError('')
   }
 
@@ -39,14 +64,31 @@ export default function DocumentSummary({ document }) {
     if (currentRequest.current) return
     const controller = new AbortController()
     currentRequest.current = controller
+    setStage("Reading document pages")
     setLoading(true)
-    setResult(null)
+    let summary = result?.status === 'partial' ? result : null
+    setResult(summary)
     setError('')
     try {
-      const summary = await documentService.summarizeDocument(document.id, format, controller.signal)
-      if (!controller.signal.aborted) setResult(summary)
+      do {
+        const start = summary?.next_segment ?? 0
+        const part = await documentService.summarizeDocument(document.id, format, controller.signal, setStage, start)
+        if (controller.signal.aborted) return
+        if (part.status === 'partial' && !(part.next_segment > start)) throw new Error('summary-changed')
+        summary = appendNotes(summary, part)
+        if (summary.status !== 'insufficient_content') summaries.current.set(document.id + format, summary)
+        setResult(summary)
+        if (summary.status === 'partial') setStage('Preparing the next group of pages')
+      } while (summary.status === 'partial' && !controller.signal.aborted)
     } catch (requestError) {
-      if (!controller.signal.aborted) setError(getErrorMessage(requestError, 'Could not summarize this document.'))
+      if (controller.signal.aborted) return
+      if (requestError.message === 'summary-changed') {
+        summaries.current.delete(document.id + format)
+        setResult(null)
+        setError('The document or model changed. Generate a fresh summary.')
+      } else {
+        setError(getErrorMessage(requestError, 'Could not summarize this document.'))
+      }
     } finally {
       if (currentRequest.current === controller) {
         currentRequest.current = null
@@ -70,23 +112,39 @@ export default function DocumentSummary({ document }) {
           <option value="detailed">Detailed</option>
           <option value="key_points">Key Points</option>
         </select>
-        <button className="primary-button" type="submit" disabled={loading}>Generate summary</button>
+        <button className="primary-button" type="submit" disabled={loading}>{result?.status === 'partial' ? 'Resume summary' : result?.status === 'completed' ? 'Regenerate summary' : 'Generate summary'}</button>
+        {loading && <button type="button" className="secondary-button" onClick={() => currentRequest.current?.abort()}>Cancel</button>}
       </form>
-      {loading && <LoadingSpinner label="Generating summary" />}
+      {loading && <LoadingSpinner label={stage} />}
       {error && <ErrorMessage>{error}</ErrorMessage>}
       {result?.status === 'insufficient_content' && (
         <p role="status" className="text-sm text-muted">The extracted text did not support a summary.</p>
       )}
-      {result?.status === 'completed' && (
+      {result?.status === 'partial' && (
+        <p className="mb-3 text-sm text-muted" role="status">
+          {loading ? 'Notes so far' : 'Summary paused'} · {result.next_segment} of {result.total_segments} source segments processed
+        </p>
+      )}
+      {result?.sections.length > 0 && (
         <div role="status" className="space-y-4 text-sm leading-6 text-ink">
+          <p className="text-xs text-muted">{result.provider} · {result.model}</p>
           {result.sections.map((section, index) => (
-            <div key={section.heading ?? index} className="space-y-2">
+            <div key={index} className="space-y-2">
               {section.heading && <h4 className="font-semibold">{section.heading}</h4>}
               {result.format === 'key_points' ? (
                 <ul className="list-disc space-y-2 pl-5">
                   {section.entries.map((entry, entryIndex) => <li key={entryIndex}><SummaryEntry entry={entry} /></li>)}
                 </ul>
-              ) : section.entries.map((entry, entryIndex) => <p key={entryIndex}><SummaryEntry entry={entry} /></p>)}
+              ) : result.format === 'short' ? (
+                <p>{section.entries.map((entry, entryIndex) => (
+                  <span key={entryIndex}><SummaryEntry entry={entry} />{' '}</span>
+                ))}</p>
+              ) : section.entries.map((entry, entryIndex) => (
+                <div key={entryIndex} className="space-y-1">
+                  <ChatAnswerMarkdown content={entry.text} />
+                  <span className="citation">{entry.page_numbers.length === 1 ? 'Page' : 'Pages'} {entry.page_numbers.join(', ')}</span>
+                </div>
+              ))}
             </div>
           ))}
         </div>

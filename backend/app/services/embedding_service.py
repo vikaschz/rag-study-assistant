@@ -5,6 +5,12 @@ import numpy as np
 from app.config import get_settings
 
 
+def query_input(query: str) -> str:
+    if get_settings().embedding_model.lower() == "baai/bge-small-en-v1.5":
+        return "Represent this sentence for searching relevant passages: " + query
+    return query
+
+
 def _load_model(model_name: str):
     from sentence_transformers import SentenceTransformer
 

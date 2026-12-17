@@ -2,7 +2,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from types import SimpleNamespace
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -90,9 +90,10 @@ def groq(monkeypatch, groq_transport):
             output = {"candidates": drafts}
         else:
             assert body["max_completion_tokens"] == 2048
+            assert all("correct_option_id" not in item for item in payload["candidates"])
             output = {"verdicts": [
                 {"id": item["id"], "verdict": "supported",
-                 "correct_option_ids": [item["correct_option_id"]] if item["type"] == "mcq" else []}
+                 "correct_option_ids": ["A"] if item["type"] == "mcq" else []}
                 for item in payload["candidates"]
             ]}
         return handlers[-1](payload, output) if handlers else completed(output)
@@ -197,7 +198,7 @@ def test_quiz_source_samples_a_single_oversized_page(notes):
 
 
 @pytest.mark.parametrize("failure", ["wrong_source", "invented_excerpt", "duplicate_options", "no_key", "duplicate",
-                                     "review_duplicate", "unsupported", "ambiguous", "two_correct", "short_rubric"])
+                                     "review_duplicate", "unsupported", "ambiguous", "two_correct", "short_rubric", "broad", "wrong_key"])
 def test_invalid_or_insufficient_evidence_never_creates_partial_quiz(client, auth_headers, notes, groq, failure):
     def change(payload, output):
         if "quotas" in payload:
@@ -208,6 +209,10 @@ def test_invalid_or_insufficient_evidence_never_creates_partial_quiz(client, aut
                     item["excerpt"] = "A claim that does not appear."
                 elif failure == "duplicate_options":
                     item["options"][1] = " Recall improved! "
+                elif failure == "broad":
+                    item["question"] = "Which structure can be used for " + item["question"]
+                elif failure == "wrong_key":
+                    item["correct_option_id"] = "D"
                 elif failure == "no_key":
                     item["correct_option_id"] = None
                 elif failure == "duplicate":
@@ -307,3 +312,13 @@ def test_concurrent_replays_score_once(client, auth_headers, notes, groq, monkey
     assert first.status_code == second.status_code == 200
     assert first.json() == second.json() and scores == [1]
     assert client.post(path, headers=auth_headers, json={"answers": []}).status_code == 409
+
+
+def test_quiz_generation_replays_only_matching_active_attempt(client, auth_headers, notes, groq):
+    headers = {**auth_headers, "X-Generation-ID": str(uuid4())}
+    first = create(client, headers, notes)
+    assert first.json()["status"] == "active"
+    assert create(client, headers, notes).json() == first.json()
+    assert create(client, headers, notes, n=3).status_code == 409
+    assert len(groq[0]) == 2
+    assert len(quizzes.attempts) == 1

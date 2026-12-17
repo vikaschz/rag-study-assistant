@@ -1,4 +1,5 @@
 import logging
+import re
 from dataclasses import asdict
 from uuid import uuid4
 
@@ -18,10 +19,24 @@ class IndexingError(Exception):
     pass
 
 
+def embedding_text(chunk, content):
+    """Only prepend a recognizable heading preceding this page-local slice."""
+    prefix = content[:chunk.start_char].rpartition("\n")[0]
+    for line in reversed(prefix.splitlines()):
+        title = line.strip()
+        if title and (title.isupper() or title.istitle() or re.match(r"^(?:#+ |\d+(?:\.\d+)*\.? [A-Z])", title)):
+            if not chunk.chunk_text.startswith(title) and len(title.split()) <= get_settings().min_chunk_size:
+                return title + "\n" + chunk.chunk_text
+            break
+    return chunk.chunk_text
+
+
 def build_index(db: Session, project: Project, store: VectorStore):
     index = store.create(embedding_service.dimension)
     rows = db.execute(
-        select(DocumentChunk.faiss_id, DocumentChunk.chunk_text)
+        select(DocumentChunk.faiss_id, DocumentChunk.chunk_text, DocumentChunk.start_char, DocumentPage.content)
+        .join(DocumentPage, (DocumentChunk.document_id == DocumentPage.document_id)
+              & (DocumentChunk.page_number == DocumentPage.page_number))
         .where(DocumentChunk.project_id == project.id)
         .order_by(DocumentChunk.faiss_id)
         .execution_options(yield_per=get_settings().embedding_batch_size)
@@ -29,7 +44,7 @@ def build_index(db: Session, project: Project, store: VectorStore):
     with rows:
         for batch in rows.partitions():
             store.add(index, [row.faiss_id for row in batch],
-                      embedding_service.embed([row.chunk_text for row in batch]))
+                      embedding_service.embed([embedding_text(row, row.content) for row in batch]))
     return index
 
 
@@ -71,9 +86,10 @@ def index_document(db: Session, project: Project, document: Document, store: Vec
         size = min(settings.chunk_size, embedding_service.token_limit)
         pages = db.scalars(select(DocumentPage).where(DocumentPage.document_id == document.id)
                            .order_by(DocumentPage.page_number))
+        pages = {page.page_number: page for page in pages}
         chunks = [
             chunk
-            for page in pages
+            for page in pages.values()
             for chunk in chunk_page(page, project.id, embedding_service.tokenize, size=size,
                                     overlap=settings.chunk_overlap, minimum=settings.min_chunk_size)
         ]
@@ -82,7 +98,7 @@ def index_document(db: Session, project: Project, document: Document, store: Vec
     except Exception as error:
         raise IndexingError("Text chunking failed. Check the embedding model and chunk settings.") from error
     try:
-        vectors = embedding_service.embed([chunk.chunk_text for chunk in chunks])
+        vectors = embedding_service.embed([embedding_text(chunk, pages[chunk.page_number].content) for chunk in chunks])
     except Exception as error:
         raise IndexingError("Embedding generation failed.") from error
 

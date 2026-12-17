@@ -52,14 +52,62 @@ For a steady quiz demo, start with `uvicorn app.main:app --workers 1`. Use `uvic
 
 Set `CORS_ORIGINS` to a comma-separated list of frontend origins, including their schemes and ports. The default permits Vite at `http://localhost:5173` and `http://127.0.0.1:5173`. Login permits 12 requests per client IP per minute, and registration permits 8. These limits are held in each backend process.
 
-## Try Gemini for Short summaries
+## Generation providers
 
-Create a key in [Google AI Studio](https://aistudio.google.com/apikey) and set it in the local `backend/.env` file. Restart the backend, then select **Short** in the summary tab. A blank key selects Groq. `GEMINI_MODEL` defaults to `gemini-3.1-flash-lite`. [Gemini pricing and free-tier data use](https://aistudio.google.com/docs/pricing#gemini-3.1-flash-lite)
+Set these variables in `backend/.env` and restart the backend after edits. Keep keys out of frontend files and `VITE_*` variables. Existing global configurations and the original `SHORT_SUMMARY_PROVIDER` override continue to work. The app never switches providers on failure.
+
+### Global settings
+
+Choose `LLM_PROVIDER=groq` (default), `gemini` or `ollama`. Configure only the providers you use.
+
+| Provider | Model | Key |
+| --- | --- | --- |
+| Groq | `GROQ_MODEL` defaults to `openai/gpt-oss-120b` | `GROQ_API_KEY` |
+| Gemini | `GEMINI_MODEL` defaults to `gemini-3.1-flash-lite` | `GEMINI_API_KEY` |
+| Ollama | Set `OLLAMA_MODEL` to an installed model with JSON schema support. Run Ollama at `http://127.0.0.1:11434`. | No key is sent. |
+
+### Optional task settings
+
+| Task | Provider | Model | Key |
+| --- | --- | --- | --- |
+| Chat, follow-ups and RAG | `CHAT_PROVIDER` | `CHAT_MODEL` | `CHAT_API_KEY` |
+| Quiz drafts and review | `QUIZ_PROVIDER` | `QUIZ_MODEL` | `QUIZ_API_KEY` |
+| All summary modes | `SUMMARY_PROVIDER` | `SUMMARY_MODEL` | `SUMMARY_API_KEY` |
+| Short | `SHORT_SUMMARY_PROVIDER` | `SHORT_SUMMARY_MODEL` | `SHORT_SUMMARY_API_KEY` |
+| Key points | `KEY_POINTS_SUMMARY_PROVIDER` | `KEY_POINTS_SUMMARY_MODEL` | `KEY_POINTS_SUMMARY_API_KEY` |
+| Detailed, including resumed groups | `DETAILED_SUMMARY_PROVIDER` | `DETAILED_SUMMARY_MODEL` | `DETAILED_SUMMARY_API_KEY` |
+| Exam tool for 2, 5 and 10 marks | `EXAM_PROVIDER` | `EXAM_MODEL` | `EXAM_API_KEY` |
+
+Blank and omitted task settings inherit independently. A summary mode first inherits from `SUMMARY_*`, then the global settings. Other tasks inherit directly from the global settings. A model or key override alone does not select a provider. When a summary mode changes providers, it skips the parent model and key and uses the selected provider's defaults unless that mode sets its own values. A missing cloud credential produces a configuration error. A mark-based prompt typed in chat still uses the chat settings.
+
+For example, the following setup uses Groq for chat, quizzes, key points and exam answers, Gemini for short summaries and a local model for detailed notes. Fill the blank cloud keys privately and replace the local model placeholder. Leave `QUIZ_API_KEY` blank to reuse `GROQ_API_KEY`.
 
 ```dotenv
-GEMINI_API_KEY=your_key_here
-GEMINI_MODEL=gemini-3.1-flash-lite
+LLM_PROVIDER=groq
+GROQ_MODEL=openai/gpt-oss-120b
+GROQ_API_KEY=
+QUIZ_API_KEY=
+SHORT_SUMMARY_PROVIDER=gemini
+GEMINI_API_KEY=
+DETAILED_SUMMARY_PROVIDER=ollama
+OLLAMA_MODEL=your-installed-model
 ```
+
+### Shared Groq quota
+
+All Groq tasks and keys use one first-in, first-out queue per worker. **Multiple keys in one Groq organization do not multiply its quota.** Even keys from different organizations share this local queue. Gemini and Ollama bypass it. Defaults are one simultaneous call (`GROQ_MAX_CONCURRENCY`), ten starts per rolling minute (`GROQ_RPM`), and 8,000 tokens per minute (`GROQ_TPM`). Set these to suit the selected account. The queue reserves an estimate of serialized input plus the output ceiling, then reconciles reported usage and remaining tokens. The [Groq header reference](https://console.groq.com/docs/rate-limits#rate-limit-headers) distinguishes daily request counts from per-minute tokens.
+
+Each batch releases capacity before the next call. A retryable Groq 429 pauses new starts across all features, including retries. Backoff starts at 0.5 seconds, doubles and adds jitter, respecting Retry-After and exhausted quota reset times. Each completion gets at most three attempts including the original. Transient server errors get at most one retry. Oversized requests, transport errors and timeouts are never replayed unchanged. If a known wait exceeds the remaining completion budget, the API returns 429 with a retry delay. Separate workers and other applications do not share this queue.
+
+Use one worker for in-memory quiz attempts and progress. Pass an optional UUID in `X-Generation-ID` on chat, summary, quiz and exam answer POSTs. Poll `GET /api/generation/{generation_id}` as the same authenticated user for the current stage. Concurrent duplicate IDs are rejected. A retry of the same active quiz ID and parameters returns the existing attempt. The UI reuses completed summaries when switching formats within the same open document panel.
+
+Run `..\venv\Scripts\python.exe benchmark_generation.py` from `backend` for a live Groq comparison on synthetic material. This script explicitly uses Groq and consumes quota regardless of the application's provider setting. It bypasses retrieval and prints the generated answers and per-operation seconds, HTTP call counts and completion tokens for inspection.
+
+## Detailed summary recovery
+
+The document panel requests one source group at a time with `{"format":"detailed","start_segment":0}`. Each POST rechecks access and reads the current document. A partial response includes verified sections, `total_segments` and a `next_segment` position to send as the next start. Omitting the position preserves the original full-document API. The panel keeps completed groups in memory until it closes. After an interruption, **Resume summary** continues from the first unfinished group. Reloading or closing the panel clears this progress.
+
+When a provider rejects the structured output or truncates it, the detailed path can rebuild the affected group using smaller inputs. Groq recovery uses JSON mode with local schema and evidence checks. It never uses a different provider. Rate limits and service outages stay under the shared provider retry policy.
 
 ## Manual demo verification
 
@@ -121,7 +169,7 @@ Project, document, and `/api/auth/me` routes require `Authorization: Bearer <acc
 
 Uploads are limited by `MAX_UPLOAD_SIZE_MB` (20 MB by default). Extracted content is stored as one `document_pages` row per logical page and uploads remain under `backend/storage/`. Uploads complete synchronously after indexing succeeds. On failure, the response includes a `processing_error` that identifies the failed stage. The original stays on disk, and successfully saved pages remain available through the pages endpoint.
 
-PDF page numbers and PPTX slide numbers are preserved starting at 1. DOCX and TXT documents are represented as one logical page. DOCX paragraphs and table cells are extracted; TXT is decoded as UTF-8 with optional BOM and its line breaks are preserved. PDFs without selectable text, including scanned PDFs, are marked failed; OCR is not included.
+PDF page numbers and PPTX slide numbers are preserved starting at 1. DOCX headings and paragraph boundaries divide virtual sections. TXT uses sections of up to 2,800 characters. DOCX paragraphs and table cells are extracted; TXT is decoded as UTF-8 with optional BOM and its line breaks are preserved. PDFs without selectable text, including scanned PDFs, are marked failed; OCR is not included.
 
 Apply the Phase 4 schema with `alembic upgrade head` from `backend/` after installing dependencies. Backfill existing extracted documents using the command below. Re-upload files that predate page extraction to generate page records.
 
@@ -164,3 +212,50 @@ The pytest suite uses an isolated SQLite database, the real FAISS library, a fak
 ```powershell
 python -m pytest tests
 ```
+
+
+## Scoped chat and hybrid retrieval
+
+Omit `document_ids` to query the entire owned project. A nonempty UUID list restricts both rankings.
+An empty list is rejected with HTTP 422. Search and chat expose half-open Unicode code point offsets
+`[start_char, end_char)` in the exact stored page, slide or virtual section content. Chat history
+created before this change may have no offsets. A changed excerpt is never highlighted by guesswork.
+
+Install the root requirements, then run once per project from `backend` with the server idle.
+Use a backed-up database and retain the original uploads.
+
+```powershell
+..\venv\Scripts\python.exe -m app.rebuild_vectors PROJECT_UUID --reprocess
+```
+
+This replaces pages and chunks for completed documents under the project lock, preserves associations,
+skips unfinished/failed uploads, reports failures by UUID and exits nonzero on failure. Each successful
+document commits separately. Reprocessing is safe to repeat. Previously saved section numbers may be
+stale. Run this after changing extraction, tokenizer or chunk settings. For embedding-only rebuilds
+with compatible chunk sizes omit `--reprocess`. Revision and model checks reject incompatible FAISS files
+and rebuild on demand. No startup batch job is needed.
+
+Optional backend environment settings and defaults
+
+```dotenv
+CHAT_TOP_K=8
+MIN_SIMILARITY=0.25
+RERANK_ENABLED=false
+RERANK_MODEL=cross-encoder/ms-marco-MiniLM-L-6-v2
+RRF_K=60
+DUPLICATE_RATIO=0.85
+EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2
+```
+
+The cutoff applies to normalized FAISS inner products before rank fusion. Evaluate it for your
+embedding model and course documents. BM25Plus matches can still return a lower cosine score.
+The displayed similarity is the original cosine. A bounded per-process lexical cache uses the project
+revision and scope. Optional CPU reranking can download model weights on first use. A failure falls
+back to hybrid ranking. Restart after correcting a failed model load.
+[MiniLM](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2) uses raw inputs.
+[BAAI/bge-small-en-v1.5](https://huggingface.co/BAAI/bge-small-en-v1.5) uses its retrieval instruction
+on queries only. Recognized preceding headings in the same section enrich embedding inputs only.
+
+Groq chat accepts `GROQ_REASONING_EFFORT=medium` (low, medium or high) for supported GPT-OSS models.
+`GROQ_MODEL=openai/gpt-oss-120b` is a recommended option. Task-specific provider and model overrides
+still take precedence. See [Groq reasoning options](https://console.groq.com/docs/reasoning).

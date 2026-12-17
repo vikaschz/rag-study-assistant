@@ -1,3 +1,4 @@
+import { unit } from '../sourceLabel.js'
 import { FileText, Trash2 } from 'lucide-react'
 import { serviceMessage } from '../../api/axios.js'
 import DocumentStatus from './DocumentStatus.jsx'
@@ -23,7 +24,7 @@ export default function DocumentList({ documents, selected, onSelect, focusedId,
                   <span className="block break-words text-sm font-semibold text-ink [overflow-wrap:anywhere]">{name}</span>
                   <span className="mt-1 flex flex-wrap items-center gap-1.5">
                     <DocumentStatus status={document.processing_status} />
-                    {document.pageCount != null && <span className="text-xs text-muted">{document.pageCount} {document.pageCount === 1 ? 'page' : 'pages'}</span>}
+                    {document.pageCount != null && <span className="text-xs text-muted">{document.pageCount} {unit({ filename: name })}{document.pageCount === 1 ? '' : 's'}</span>}
                   </span>
                 </span>
               </label>

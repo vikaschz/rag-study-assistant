@@ -20,7 +20,7 @@ import { documentService } from '../services/documentService.js'
 import { projectService } from '../services/projectService.js'
 
 const TOOLS = [
-  ['chat', 'Q&A'], ['summary', 'Summary'], ['2', '2-mark'], ['5', '5-mark'], ['10', '10-mark'], ['quiz', 'Quiz'],
+  ['chat', 'Q&A'], ['summary', 'Summary'], ['exam', 'Exam Answer'], ['quiz', 'Quiz'],
 ]
 
 export default function ProjectDetails({ projectId }) {
@@ -44,7 +44,9 @@ export default function ProjectDetails({ projectId }) {
   const pageCounts = usePageCounts(documents)
   const displayedDocuments = documents.map((document) => ({ ...document, pageCount: pageCounts[document.id] }))
   const selectedDocuments = displayedDocuments.filter((document) => isStudySource(document) && !excludedIds.includes(document.id))
-  const requestedTool = params.get('tool')
+  const toolParam = params.get('tool')
+  const examMarks = ['2', '5', '10'].includes(toolParam) ? Number(toolParam) : null
+  const requestedTool = examMarks ? 'exam' : toolParam
   const activeTool = requestedTool === 'search' || TOOLS.some(([id]) => id === requestedTool) ? requestedTool : 'chat'
   const requestedDocumentId = params.get('document')
   const toolDocument = selectedDocuments.find((item) => item.id === requestedDocumentId) || selectedDocuments[0]
@@ -83,6 +85,7 @@ export default function ProjectDetails({ projectId }) {
   }, [loadDocuments])
 
   function changeTool(tool) {
+    if (tool === activeTool) return
     setParams((current) => {
       const next = new URLSearchParams(current)
       if (tool === 'chat') next.delete('tool')
@@ -163,7 +166,7 @@ export default function ProjectDetails({ projectId }) {
             ))}
           </nav>
           <div hidden={activeTool !== 'chat'}>
-            <ProjectChat projectId={projectId} onPassages={setPassageMessage} onOpenPage={setSource} />
+            <ProjectChat selectedDocuments={selectedDocuments} multiple={documents.length > 1} projectId={projectId} onPassages={setPassageMessage} onOpenPage={setSource} />
           </div>
           {activeTool === 'search' && <div className="p-4"><ProjectSearch key={searchRevision} projectId={projectId} /></div>}
           {toolNeedsDocument && (
@@ -178,7 +181,7 @@ export default function ProjectDetails({ projectId }) {
                   </div>
                   {activeTool === 'summary' && <DocumentSummary key={toolDocument.id} document={toolDocument} />}
                   {activeTool === 'quiz' && <DocumentQuiz key={toolDocument.id} document={toolDocument} projectName={project.name} onClose={() => changeTool('chat')} onAttemptChange={setQuizAttempt} onOpenPage={setSource} />}
-                  {['2', '5', '10'].includes(activeTool) && <ExamAnswer key={toolDocument.id} document={toolDocument} marks={Number(activeTool)} onMarksChange={(marks) => changeTool(String(marks))} />}
+                  {activeTool === 'exam' && <ExamAnswer key={toolDocument.id} document={toolDocument} marks={examMarks ?? 2} onMarksChange={(marks) => changeTool(String(marks))} />}
                 </>
               ) : documentsLoading ? <LoadingSpinner label="Loading study documents" /> :
                 <p className="rounded-xl bg-canvas p-4 text-sm text-muted">Select a processed document in Sources to use this tool.</p>}

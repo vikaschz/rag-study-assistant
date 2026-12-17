@@ -148,3 +148,61 @@ def test_invalid_provider_response_never_returns_a_partial_answer(
         assert len(groq[0]) == 1
     if failure == "rate_limit":
         assert response.headers["Retry-After"] == "90"
+
+
+def test_exam_feature_selects_only_requested_depth(client, auth_headers, exam_document, groq):
+    versions = {
+        2: "A pigment captures light energy for photosynthesis.",
+        5: "A light-absorbing pigment captures energy. The energy is used in photosynthesis.",
+        10: "Light capture and energy use are linked. First a pigment absorbs light. "
+            "The captured energy is then used in photosynthesis.",
+    }
+
+    def respond(sections):
+        return completion([{"heading": f"{marks}-mark answer", "text": text,
+                            "source_ids": sections[0]["source_ids"]} for marks, text in versions.items()])
+
+    groq[1].append(respond)
+    for marks, expected in versions.items():
+        response = ask(client, auth_headers, exam_document, marks=marks)
+        assert response.status_code == 200
+        result = response.json()
+        assert [section["text"] for section in result["sections"]] == [expected]
+        assert result["sources"][0]["page_number"] == 2
+        assert "exactly one answer" in groq[0][-1]["messages"][0]["content"]
+
+
+def test_gemini_exam_lengths_during_groq_cooldown(client, auth_headers, exam_document, groq_transport, monkeypatch):
+    settings = get_settings()
+    monkeypatch.setattr(settings, "groq_api_key", SecretStr("fake-quiz"))
+    monkeypatch.setattr(settings, "exam_provider", "gemini")
+    monkeypatch.setattr(settings, "exam_api_key", SecretStr("fake-exam"))
+    calls = []
+
+    def respond(request):
+        if request.url.host == "api.groq.com":
+            calls.append("quiz")
+            return httpx.Response(429, headers={"Retry-After": "840"})
+        assert request.url.host == "generativelanguage.googleapis.com"
+        assert request.headers["x-goog-api-key"] == "fake-exam"
+        assert "authorization" not in request.headers
+        body = json.loads(request.content)
+        payload = json.loads(body["contents"][0]["parts"][0]["text"])
+        marks = payload["marks"]
+        calls.append(marks)
+        assert body["generationConfig"]["maxOutputTokens"] == {2: 512, 5: 1024, 10: 2048}[marks]
+        source = next(item for item in payload["passages"] if "photosynthesis" in item["text"])
+        output = {"sections": [{"heading": "", "text": "Captured energy supports photosynthesis.",
+                                "source_ids": [source["source_id"]]}]}
+        return httpx.Response(200, json={"candidates": [{
+            "finishReason": "STOP", "content": {"parts": [{"text": json.dumps(output)}]},
+        }]})
+
+    groq_transport["respond"] = respond
+    quiz = client.post(f"/api/documents/{exam_document}/quiz", headers=auth_headers, json={"type": "mcq"})
+    assert quiz.status_code == 429
+    for marks in (2, 5, 10):
+        result = ask(client, auth_headers, exam_document, marks=marks).json()
+        assert result["provider"] == "gemini" and result["marks"] == marks
+        assert result["status"] == "completed" and result["sources"][0]["page_number"] == 2
+    assert calls == ["quiz", 2, 5, 10]
