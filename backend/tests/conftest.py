@@ -1,7 +1,13 @@
 import os
 import re
 import uuid
+from unittest.mock import MagicMock
 
+os.environ["SMTP_USERNAME"] = "sender@example.com"
+os.environ["SMTP_PASSWORD"] = "mock-smtp-password"
+os.environ["SMTP_FROM_EMAIL"] = "sender@example.com"
+os.environ["SMTP_HOST"] = "smtp.gmail.com"
+os.environ["SMTP_PORT"] = "587"
 os.environ["DATABASE_URL"] = "sqlite+pysqlite://"
 os.environ["JWT_SECRET_KEY"] = "test-only-secret-key-that-is-not-used-outside-tests"
 os.environ["JWT_ALGORITHM"] = "HS256"
@@ -104,20 +110,43 @@ def groq_transport(monkeypatch):
     return handlers
 
 
+@pytest.fixture(autouse=True)
+def smtp(monkeypatch):
+    factory = MagicMock()
+    monkeypatch.setattr("smtplib.SMTP", factory)
+    return factory.return_value.__enter__.return_value
+
+
 @pytest.fixture
-def client(groq_transport):
+def client(groq_transport, smtp):
     with TestClient(app) as test_client:
+        test_client.smtp = smtp
         yield test_client
+
+
+def last_code(client):
+    message = client.smtp.send_message.call_args.args[0]
+    return re.search(r"\b[0-9]{6}\b", message.get_content()).group()
+
+
+def register_user(client, payload):
+    sent = client.post("/api/auth/register", json=payload)
+    assert sent.status_code == 202
+    verified = client.post("/api/auth/register/verify", json={
+        "registration_id": sent.json()["registration_id"], "otp": last_code(client),
+    })
+    assert verified.status_code == 200
+    profile = client.get("/api/auth/me", headers={"Authorization": f"Bearer {verified.json()['access_token']}"})
+    assert profile.status_code == 200
+    return profile.json()
 
 
 @pytest.fixture
 def registered_user(client):
-    response = client.post(
-        "/api/auth/register",
-        json={"username": f"learner_{uuid.uuid4().hex[:8]}", "email": f"{uuid.uuid4().hex}@example.com", "password": "Correct-Horse-123"},
-    )
-    assert response.status_code == 201
-    return response.json()
+    return register_user(client, {
+        "username": f"learner_{uuid.uuid4().hex[:8]}", "email": f"{uuid.uuid4().hex}@example.com",
+        "password": "Correct-Horse-123",
+    })
 
 
 @pytest.fixture

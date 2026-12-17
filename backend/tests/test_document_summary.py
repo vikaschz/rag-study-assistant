@@ -9,7 +9,7 @@ from pydantic import SecretStr
 from app.config import get_settings
 from app.models import Document, DocumentPage
 from app.services import document_summary
-from conftest import TestingSessionLocal
+from conftest import TestingSessionLocal, register_user
 from test_document_extraction import make_pdf, make_project, upload
 
 
@@ -226,7 +226,7 @@ def test_unauthorized_and_unready_documents_do_not_call_groq(client, auth_header
     assert summarize(client, auth_headers, "00000000-0000-0000-0000-000000000000").status_code == 404
     assert summarize(client, auth_headers, notes, "unsupported_format").status_code == 422
     user = {"username": "other_summary_owner", "email": "other-summary@example.com", "password": "Secure-password-123"}
-    assert client.post("/api/auth/register", json=user).status_code == 201
+    register_user(client, user)
     auth = client.post("/api/auth/login", json={key: user[key] for key in ("email", "password")}).json()
     assert summarize(client, {"Authorization": f"Bearer {auth['access_token']}"}, notes).status_code == 404
     with TestingSessionLocal() as db:

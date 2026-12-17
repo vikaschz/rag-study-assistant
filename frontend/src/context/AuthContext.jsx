@@ -55,8 +55,11 @@ export function AuthProvider({ children }) {
   const googleLogin = useCallback(async (credential) =>
     startSession(await authService.googleLogin(credential)), [startSession])
 
-  const value = useMemo(() => ({ user, token, loading, login, googleLogin, logout }),
-    [user, token, loading, login, googleLogin, logout])
+  const verifyRegistration = useCallback(async (registrationId, otp) =>
+    startSession(await authService.verifyRegistration(registrationId, otp)), [startSession])
+
+  const value = useMemo(() => ({ user, token, loading, login, googleLogin, verifyRegistration, logout }),
+    [user, token, loading, login, googleLogin, verifyRegistration, logout])
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }
 

@@ -15,7 +15,7 @@ from app.models import Document, DocumentPage
 from app.routers import documents as document_routes
 from app.services import document_storage
 from app.services.document_extractor import ExtractionError, extract_document, extract_docx, extract_pdf, extract_pptx, extract_txt
-from conftest import TestingSessionLocal
+from conftest import TestingSessionLocal, register_user
 
 
 @pytest.fixture
@@ -231,10 +231,7 @@ def test_pages_endpoint_requires_auth_and_hides_other_users_documents(client, au
     pages_url = f"/api/documents/{document['id']}/pages/"
     assert client.get(pages_url).status_code == 401
 
-    other_user = client.post(
-        "/api/auth/register",
-        json={"username": "page_reader", "email": "page_reader@example.com", "password": "password123"},
-    ).json()
+    other_user = register_user(client, {"username": "page_reader", "email": "page_reader@example.com", "password": "password123"})
     token = client.post(
         "/api/auth/login", json={"email": other_user["email"], "password": "password123"}
     ).json()["access_token"]

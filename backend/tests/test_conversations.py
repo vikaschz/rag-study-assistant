@@ -8,7 +8,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.models import Conversation, ConversationMessage
 from app.services.rag import INSUFFICIENT_ANSWER
-from conftest import TestingSessionLocal
+from conftest import TestingSessionLocal, register_user
 from test_chat import completion, indexed_project, mock_groq  # noqa: F401
 from test_document_extraction import make_project
 
@@ -112,8 +112,8 @@ def test_project_deletion_cascades_to_conversations_and_messages(client, auth_he
 def test_history_endpoints_and_chat_enforce_owner_and_project(client, auth_headers, indexed_project, mock_groq):
     project_id, _ = indexed_project
     credentials = {"email": "other-history@example.com", "password": "Secure-password-123"}
-    registered = client.post("/api/auth/register", json={"username": "other_history", **credentials})
-    other_user_id = registered.json()["id"]
+    registered = register_user(client, {"username": "other_history", **credentials})
+    other_user_id = registered["id"]
     login = client.post("/api/auth/login", json=credentials)
     other_headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
     other_project = make_project(client, other_headers)["id"]

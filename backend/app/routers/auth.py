@@ -2,43 +2,39 @@ import re
 import secrets
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.deps import get_current_user
 from app.models import User
-from app.schemas.auth import GoogleLoginRequest, LoginRequest, Token, UserCreate, UserRead
-from app.services.auth_limit import limit_login, limit_registration
+from app.schemas.auth import (GoogleLoginRequest, LoginRequest, RegistrationChallenge, RegistrationSent,
+                              Token, UserCreate, UserRead, VerifyRegistration)
+from app.services.auth_limit import limit_login, limit_otp_send, limit_otp_verify, limit_registration
 from app.services.google_auth import verify_google_identity
+from app.services.registration import begin_registration, finish_registration, resend_code
 from app.services.security import create_access_token, hash_password, verify_password
 
 router = APIRouter(prefix="/api/auth", tags=["authentication"])
 
 
-@router.post("/register", response_model=UserRead, status_code=status.HTTP_201_CREATED,
-             dependencies=[Depends(limit_registration)])
-def register(payload: UserCreate, db: Session = Depends(get_db)) -> User:
-    existing = db.scalar(
-        select(User).where(
-            or_(func.lower(User.username) == payload.username, User.email == str(payload.email).lower())
-        )
-    )
-    if existing:
-        if existing.username.lower() == payload.username:
-            raise HTTPException(status_code=409, detail="Username is already registered")
-        raise HTTPException(status_code=409, detail="Email is already registered")
+@router.post("/register", response_model=RegistrationSent, status_code=status.HTTP_202_ACCEPTED,
+             dependencies=[Depends(limit_registration), Depends(limit_otp_send)])
+def register(payload: UserCreate, db: Session = Depends(get_db)) -> RegistrationSent:
+    return begin_registration(db, payload)
 
-    user = User(username=payload.username, email=str(payload.email).lower(), hashed_password=hash_password(payload.password))
-    db.add(user)
-    try:
-        db.commit()
-    except IntegrityError:
-        db.rollback()
-        raise HTTPException(status_code=409, detail="Username or email is already registered") from None
-    db.refresh(user)
-    return user
+
+@router.post("/register/resend", response_model=RegistrationSent, status_code=status.HTTP_202_ACCEPTED,
+             dependencies=[Depends(limit_otp_send)])
+def resend(payload: RegistrationChallenge, db: Session = Depends(get_db)) -> RegistrationSent:
+    return resend_code(db, payload.registration_id)
+
+
+@router.post("/register/verify", response_model=Token, dependencies=[Depends(limit_otp_verify)])
+def verify_registration(payload: VerifyRegistration, db: Session = Depends(get_db)) -> Token:
+    user = finish_registration(db, payload)
+    return Token(access_token=create_access_token(str(user.id)))
 
 
 @router.post("/login", response_model=Token, dependencies=[Depends(limit_login)])

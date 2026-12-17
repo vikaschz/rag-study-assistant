@@ -9,7 +9,7 @@ from app import rebuild_vectors
 from app.services.document_index import index_document
 from app.services.embedding_service import embedding_service
 from app.services.vector_store import get_vector_store
-from conftest import TestingSessionLocal, test_engine
+from conftest import TestingSessionLocal, register_user, test_engine
 from test_document_extraction import make_pdf, make_project, upload
 
 
@@ -48,7 +48,7 @@ def test_search_auth_and_project_isolation(client, auth_headers, indexed_pdf):
     assert search(client, {}, project_id).status_code == 401
     endpoint = "/api/auth"
     user = {"username": "other_searcher", "email": "other@example.com", "password": "Secure-password-123"}
-    assert client.post(f"{endpoint}/register", json=user).status_code == 201
+    register_user(client, user)
     token = client.post(f"{endpoint}/login", json={k: user[k] for k in ["email", "password"]}).json()["access_token"]
     assert search(client, {"Authorization": f"Bearer {token}"}, project_id).status_code == 404
     another_project = make_project(client, auth_headers)["id"]

@@ -1,46 +1,29 @@
+from conftest import register_user
+
+
 def test_register_returns_user_without_password_hash(client):
-    response = client.post(
-        "/api/auth/register",
-        json={"username": "study_user", "email": "study@example.com", "password": "password123"},
-    )
-    assert response.status_code == 201
-    assert response.json()["username"] == "study_user"
-    assert "hashed_password" not in response.json()
-
-
-def test_register_normalizes_username_to_lowercase(client):
-    response = client.post(
-        "/api/auth/register",
-        json={"username": "Study_User", "email": "case@example.com", "password": "password123"},
-    )
-    assert response.status_code == 201
-    assert response.json()["username"] == "study_user"
+    profile = register_user(client, {"username": "Study_User", "email": "study@example.com", "password": "password123"})
+    assert profile["username"] == "study_user"
+    assert "hashed_password" not in profile
 
 
 def test_duplicate_email_is_rejected(client):
     payload = {"username": "first_user", "email": "same@example.com", "password": "password123"}
-    assert client.post("/api/auth/register", json=payload).status_code == 201
+    register_user(client, payload)
     payload["username"] = "second_user"
     assert client.post("/api/auth/register", json=payload).status_code == 409
 
 
 def test_duplicate_username_is_rejected(client):
     payload = {"username": "same_user", "email": "first@example.com", "password": "password123"}
-    assert client.post("/api/auth/register", json=payload).status_code == 201
+    register_user(client, payload)
     payload["email"] = "second@example.com"
     assert client.post("/api/auth/register", json=payload).status_code == 409
 
 
 def test_duplicate_username_is_rejected_case_insensitively(client):
-    first = client.post(
-        "/api/auth/register",
-        json={"username": "CaseSensitive", "email": "first-case@example.com", "password": "password123"},
-    )
-    second = client.post(
-        "/api/auth/register",
-        json={"username": "casesensitive", "email": "second-case@example.com", "password": "password123"},
-    )
-    assert first.status_code == 201
+    register_user(client, {"username": "CaseSensitive", "email": "first-case@example.com", "password": "password123"})
+    second = client.post("/api/auth/register", json={"username": "casesensitive", "email": "second-case@example.com", "password": "password123"})
     assert second.status_code == 409
 
 

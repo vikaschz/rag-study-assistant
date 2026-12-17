@@ -72,9 +72,35 @@ Use a demo account and create a project with three files whose contents you can 
 5. Generate a 2-, 5-, and 10-mark exam answer for each file. Check citations, excerpts and whether the detail fits the mark count.
 6. Record the filename, feature, result, and any citation mismatch for each run. If Groq returns 429, record the time, response status, any `Retry-After` value, the retry attempts and delays in the backend logs, and the final outcome. Keep API keys and document contents out of the verification log.
 
+## Email verification for password registration
+
+Run `alembic upgrade head` from `backend/` before accepting new registrations.
+Set these values in `backend/.env` and restart FastAPI.
+
+```dotenv
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_USERNAME=your-email@gmail.com
+SMTP_PASSWORD=your-google-app-password
+SMTP_FROM_EMAIL=your-email@gmail.com
+```
+
+Use a [Google app password](https://support.google.com/accounts/answer/185833) with 2-Step Verification enabled.
+Keep the credentials on the backend. SMTP uses STARTTLS. Missing or rejected credentials
+cause a 503 response and roll back the send. Existing password login and Google Sign-In
+do not require SMTP.
+
+The browser retains the registration ID while the user enters the emailed code.
+Each code expires after five minutes and allows five attempts. Resending after 60 seconds
+replaces the code. After expiration, start registration again. Registration, resend and
+verification requests remove expired pending rows. IP limits apply per API worker.
+The database enforces cooldowns and attempt counts across workers.
+
 ## Endpoints
 
-- `POST /api/auth/register` — JSON `{ "username", "email", "password" }`; returns public user fields.
+- `POST /api/auth/register` accepts `name`, `email` and `password`. Existing clients may supply `username` instead of `name`. HTTP 202 returns `registration_id`, `expires_in` and `resend_in` in seconds for the timers.
+- `POST /api/auth/register/resend` accepts `registration_id` and returns updated timers.
+- `POST /api/auth/register/verify` accepts `registration_id` and a six-digit `otp` string. Successful verification creates the user and returns the application bearer token.
 - `POST /api/auth/login` — JSON `{ "email", "password" }`; returns a bearer token.
 - `GET /api/auth/me` — current authenticated user.
 - `POST /api/projects/` — create a project `{ "name", "description"? }`.

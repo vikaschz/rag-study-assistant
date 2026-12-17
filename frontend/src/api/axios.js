@@ -9,7 +9,7 @@ const api = axios.create({
 
 api.interceptors.request.use((config) => {
   const token = tokenStorage.get()
-  if (token && !['/api/auth/login', '/api/auth/register', '/api/auth/google'].includes(config.url)) {
+  if (token && !['/api/auth/login', '/api/auth/register', '/api/auth/register/verify', '/api/auth/register/resend', '/api/auth/google'].includes(config.url)) {
     config.headers.Authorization = `Bearer ${token}`
   }
   return config

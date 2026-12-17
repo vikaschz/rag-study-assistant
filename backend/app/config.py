@@ -9,6 +9,11 @@ class Settings(BaseSettings):
     database_url: str
     jwt_secret_key: str
     google_client_id: str = ""
+    smtp_host: str = "smtp.gmail.com"
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    smtp_username: str = ""
+    smtp_password: SecretStr = SecretStr("")
+    smtp_from_email: str = ""
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 30
     cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]

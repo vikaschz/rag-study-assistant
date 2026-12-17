@@ -42,3 +42,10 @@ async def limit_login(request: Request) -> None:
 async def limit_registration(request: Request) -> None:
     request.state.auth_limiter.check("register", request.client.host if request.client else "unknown", 8)
 
+
+async def limit_otp_send(request: Request) -> None:
+    request.state.auth_limiter.check("otp_send", request.client.host if request.client else "unknown", 10)
+
+
+async def limit_otp_verify(request: Request) -> None:
+    request.state.auth_limiter.check("otp_verify", request.client.host if request.client else "unknown", 20)

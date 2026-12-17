@@ -10,6 +10,7 @@ from app.config import Settings, get_settings
 from app.main import app
 from app.services import auth_limit
 from app.services.llm_provider import GroqProvider, LLMProviderError, retry_after_seconds
+from conftest import register_user
 
 
 def test_cors_allows_configured_origin_only(client):
@@ -108,10 +109,9 @@ def test_auth_limits_both_routes_and_resets_window(client, monkeypatch):
     assert blocked.status_code == 429 and blocked.headers["Retry-After"] == "60"
 
     registration = {**login, "username": "demo_student"}
-    assert client.post("/api/auth/register", json=registration).status_code == 201
+    register_user(client, registration)
     for _ in range(7):
         assert client.post("/api/auth/register", json=registration).status_code == 409
     assert client.post("/api/auth/register", json=registration).status_code == 429
     now[0] += 60
     assert client.post("/api/auth/login", json=login).status_code == 200
-

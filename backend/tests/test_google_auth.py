@@ -25,7 +25,7 @@ def sign_in(client):
     return client.post("/api/auth/google", json={"credential": "mock-id-token"})
 
 
-def test_google_registration_and_return_by_subject(client, verifier):
+def test_google_registration_and_return_by_subject(client, verifier, smtp):
     response = sign_in(client)
     verifier.assert_called_once_with("mock-id-token", ANY, audience="test-client")
     assert response.status_code == 200
@@ -47,6 +47,7 @@ def test_google_registration_and_return_by_subject(client, verifier):
     verifier.return_value.update(sub="subject-1", email="changed@example.com")
     again = sign_in(client).json()
     assert decode_access_token(again["access_token"])["sub"] == profile["id"]
+    smtp.send_message.assert_not_called()
 
 
 def test_no_link_by_email(client, verifier, registered_user):

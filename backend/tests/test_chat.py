@@ -9,6 +9,7 @@ from app.config import get_settings
 from app.routers import chat as chat_router
 from app.schemas.search import SearchResult
 from app.services.rag import INSUFFICIENT_ANSWER
+from conftest import register_user
 from test_document_extraction import make_pdf, make_project, upload
 
 
@@ -192,7 +193,7 @@ def test_chat_requires_authentication_and_ownership(client, indexed_project, moc
     project_id, _ = indexed_project
     assert ask(client, {}, project_id).status_code == 401
     credentials = {"email": "other-chat@example.com", "password": "Secure-password-123"}
-    assert client.post("/api/auth/register", json={"username": "other_reader", **credentials}).status_code == 201
+    register_user(client, {"username": "other_reader", **credentials})
     login = client.post("/api/auth/login", json=credentials)
     assert login.status_code == 200
     headers = {"Authorization": f"Bearer {login.json()['access_token']}"}

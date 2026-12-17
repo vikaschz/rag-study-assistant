@@ -6,6 +6,7 @@ import pytest
 from pydantic import SecretStr
 
 from app.config import get_settings
+from conftest import register_user
 from test_document_extraction import make_pdf, make_project, upload
 
 
@@ -98,7 +99,7 @@ def test_invalid_input_is_rejected_before_generation(client, auth_headers, groq,
 def test_document_access_is_required(client, auth_headers, exam_document, groq):
     assert ask(client, {}, exam_document).status_code == 401
     credentials = {"email": "another@example.com", "password": "A-thorough-password-42"}
-    assert client.post("/api/auth/register", json={"username": "another_learner", **credentials}).status_code == 201
+    register_user(client, {"username": "another_learner", **credentials})
     token = client.post("/api/auth/login", json=credentials).json()["access_token"]
     assert ask(client, {"Authorization": f"Bearer {token}"}, exam_document).status_code == 404
     assert not groq[0]

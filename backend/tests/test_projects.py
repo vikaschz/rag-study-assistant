@@ -1,5 +1,7 @@
 import uuid
 
+from conftest import register_user
+
 
 def test_create_list_get_and_delete_project(client, auth_headers):
     created = client.post("/api/projects/", json={"name": "Biology", "description": "Cell notes"}, headers=auth_headers)
@@ -22,11 +24,8 @@ def test_create_list_get_and_delete_project(client, auth_headers):
 
 def test_users_cannot_access_each_others_projects(client, auth_headers):
     project = client.post("/api/projects/", json={"name": "Private"}, headers=auth_headers).json()
-    other = client.post(
-        "/api/auth/register",
-        json={"username": "another_user", "email": "another@example.com", "password": "password123"},
-    )
-    login = client.post("/api/auth/login", json={"email": other.json()["email"], "password": "password123"})
+    other = register_user(client, {"username": "another_user", "email": "another@example.com", "password": "password123"})
+    login = client.post("/api/auth/login", json={"email": other["email"], "password": "password123"})
     other_headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
 
     assert client.get(f"/api/projects/{project['id']}", headers=other_headers).status_code == 404

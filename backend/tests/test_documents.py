@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.routers import documents as document_routes
 from app.services import document_storage
+from conftest import register_user
 
 
 @pytest.fixture
@@ -120,12 +121,9 @@ def test_upload_requires_authentication(client):
 
 def test_upload_to_another_users_project_is_hidden(client, auth_headers):
     project = make_project(client, auth_headers)
-    second = client.post(
-        "/api/auth/register",
-        json={"username": "document_other", "email": "document_other@example.com", "password": "password123"},
-    )
+    second = register_user(client, {"username": "document_other", "email": "document_other@example.com", "password": "password123"})
     token = client.post(
-        "/api/auth/login", json={"email": second.json()["email"], "password": "password123"}
+        "/api/auth/login", json={"email": second["email"], "password": "password123"}
     ).json()["access_token"]
 
     response = upload(client, project["id"], {"Authorization": f"Bearer {token}"}, "notes.txt", b"text")
@@ -143,12 +141,9 @@ def test_list_and_get_documents_are_owner_scoped(client, auth_headers, storage_r
     assert fetched.status_code == 200
     assert "file_path" not in fetched.json()
 
-    second = client.post(
-        "/api/auth/register",
-        json={"username": "document_reader", "email": "document_reader@example.com", "password": "password123"},
-    )
+    second = register_user(client, {"username": "document_reader", "email": "document_reader@example.com", "password": "password123"})
     token = client.post(
-        "/api/auth/login", json={"email": second.json()["email"], "password": "password123"}
+        "/api/auth/login", json={"email": second["email"], "password": "password123"}
     ).json()["access_token"]
     other_headers = {"Authorization": f"Bearer {token}"}
     assert client.get(f"/api/documents/{created['id']}", headers=other_headers).status_code == 404

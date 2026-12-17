@@ -13,7 +13,7 @@ from app.config import get_settings
 from app.models import Document, DocumentPage
 from app.routers import quizzes
 from app.services.quiz import MAX_BATCHES, REQUEST_BYTES
-from conftest import TestingSessionLocal
+from conftest import TestingSessionLocal, register_user
 from test_document_extraction import make_pdf, make_project, upload
 
 
@@ -270,7 +270,7 @@ def test_ownership_expiry_and_input_limits(client, auth_headers, notes, groq, mo
     assert create(client, auth_headers, notes, n=2).status_code == 422
     assert create(client, auth_headers, notes, n=9).status_code == 422
     other = {"username": "other_learner", "email": "quiz-other@example.com", "password": "A-thorough-password-42"}
-    assert client.post("/api/auth/register", json=other).status_code == 201
+    register_user(client, other)
     token = client.post("/api/auth/login", json={key: other[key] for key in ("email", "password")}).json()["access_token"]
     other_headers = {"Authorization": f"Bearer {token}"}
     assert create(client, other_headers, notes).status_code == 404 and not groq[0]
