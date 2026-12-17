@@ -1,6 +1,10 @@
 import api from '../api/axios.js'
 
 export const authService = {
+  async googleLogin(credential) {
+    const { data } = await api.post('/api/auth/google', { credential })
+    return data
+  },
   async login(email, password) {
     const { data } = await api.post('/api/auth/login', { email, password })
     return data

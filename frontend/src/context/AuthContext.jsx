@@ -37,8 +37,7 @@ export function AuthProvider({ children }) {
     return () => { active = false }
   }, [token, logout])
 
-  const login = useCallback(async (email, password) => {
-    const result = await authService.login(email, password)
+  const startSession = useCallback(async (result) => {
     tokenStorage.set(result.access_token)
     setToken(result.access_token)
     try {
@@ -51,7 +50,13 @@ export function AuthProvider({ children }) {
     }
   }, [logout])
 
-  const value = useMemo(() => ({ user, token, loading, login, logout }), [user, token, loading, login, logout])
+  const login = useCallback(async (email, password) =>
+    startSession(await authService.login(email, password)), [startSession])
+  const googleLogin = useCallback(async (credential) =>
+    startSession(await authService.googleLogin(credential)), [startSession])
+
+  const value = useMemo(() => ({ user, token, loading, login, googleLogin, logout }),
+    [user, token, loading, login, googleLogin, logout])
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }
 
